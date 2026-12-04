@@ -10,6 +10,15 @@ lerna-debug.log*
 # Dependencies
 node_modules
 
+# Python gesture service
+__pycache__/
+*.py[cod]
+.venv/
+tools/gesture_control/.venv/
+tools/gesture_control/models/*.task
+tools/gesture_control/models/*.part
+tools/gesture_control/logs/
+
 # Build output
 dist
 dist-ssr

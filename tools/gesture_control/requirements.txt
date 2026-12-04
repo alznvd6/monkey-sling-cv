@@ -1,0 +1,11 @@
+# Monkey Sling gesture service - tested combination.
+#
+# MediaPipe supports Python up to 3.12. Python 3.13/3.14 have no MediaPipe
+# wheels yet - create the venv with "py -3.12 -m venv .venv" on Windows.
+#
+# websockets only serves the local 127.0.0.1 control bridge; it is not part of
+# the gesture algorithm and adds no native dependencies.
+mediapipe==1.1.1
+opencv-contrib-python==5.0.0.93
+numpy==2.5.4
+websockets==15.0.1
