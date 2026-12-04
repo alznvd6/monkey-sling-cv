@@ -11,7 +11,12 @@ import type { Level, LevelConfig } from '../world/createLevel';
 import { LEVELS } from '../world/levels';
 import { HUD } from '../ui/HUD';
 import { CameraSelector } from '../ui/CameraSelector';
+import { InputModePanel } from '../ui/InputModePanel';
 import { ResultOverlay } from '../ui/ResultOverlay';
+import { GestureInputClient } from '../input/GestureInputClient';
+import { GestureInputAdapter } from '../input/GestureInputAdapter';
+import { InputModeManager } from '../input/InputModeManager';
+import type { InputMode } from '../input/InputModeManager';
 import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { PhysicsSync } from '../physics/PhysicsSync';
 import type { PhysicsEntity } from '../physics/PhysicsSync';
@@ -52,6 +57,11 @@ export class GameApp {
   private hud: HUD | null = null;
   private cameraSelector: CameraSelector | null = null;
   private overlay: ResultOverlay | null = null;
+  private inputModeManager: InputModeManager | null = null;
+  private gestureClient: GestureInputClient | null = null;
+  private gestureAdapter: GestureInputAdapter | null = null;
+  private inputModePanel: InputModePanel | null = null;
+  private unsubscribeInputMode: (() => void) | null = null;
   private physics: PhysicsWorld | null = null;
   private sync: PhysicsSync | null = null;
   private launcher: PhysicsTestLauncher | null = null;
@@ -142,6 +152,8 @@ export class GameApp {
       (mode) => {
         // Never leave a draw hanging across a camera change.
         this.slingshot?.cancelAim();
+        this.gestureAdapter?.cancelActive();
+        this.gestureClient?.sendReset();
         cameraController.setMode(mode);
       },
       DEFAULT_CAMERA_MODE,
@@ -151,6 +163,52 @@ export class GameApp {
       onNext: () => this.goToNextLevel(),
       onReplay: () => this.restartLevel(),
     });
+
+    const inputModeManager = new InputModeManager('pointer');
+    const inputModePanel = new InputModePanel(ui, {
+      onModeChange: (mode) => this.inputModeManager?.setMode(mode),
+      onRecalibrate: () => {
+        this.gestureAdapter?.cancelActive();
+        this.gestureClient?.sendReset();
+      },
+    });
+    const gestureAdapter = new GestureInputAdapter({
+      target: {
+        beginGestureAim: () => this.slingshot?.beginGestureAim() ?? false,
+        updateGestureDraw: (power, steeringX, steeringY) =>
+          this.slingshot?.updateGestureDraw(power, steeringX, steeringY),
+        releaseGestureAim: () => this.slingshot?.releaseGestureAim(),
+        cancelGestureAim: () => this.slingshot?.cancelGestureAim(),
+      },
+      onTelemetry: (telemetry) => this.inputModePanel?.setTelemetry(telemetry),
+    });
+    const gestureClient = new GestureInputClient({
+      onStatus: (status) => {
+        this.inputModePanel?.setConnection(status);
+        if (status !== 'connected') {
+          this.gestureAdapter?.cancelActive();
+        }
+      },
+      onMessage: (message) => {
+        this.inputModePanel?.handleServerMessage(message);
+        if (message.type === 'hello') {
+          this.inputModePanel?.setHello(message);
+        }
+        this.gestureAdapter?.handleMessage(message);
+      },
+      onError: (error, fatal) => {
+        this.inputModePanel?.setError(error.message, fatal);
+      },
+    });
+    this.inputModeManager = inputModeManager;
+    this.inputModePanel = inputModePanel;
+    this.gestureAdapter = gestureAdapter;
+    this.gestureClient = gestureClient;
+    this.unsubscribeInputMode = inputModeManager.subscribe((mode) =>
+      this.applyInputMode(mode),
+    );
+    window.addEventListener('blur', this.handleGestureBlur);
+    document.addEventListener('visibilitychange', this.handleGestureVisibility);
 
     const loop = new GameLoop(
       (delta, elapsed) => this.tick(delta, elapsed),
@@ -212,6 +270,19 @@ export class GameApp {
 
     this.launcher?.dispose();
     this.launcher = null;
+
+    window.removeEventListener('blur', this.handleGestureBlur);
+    document.removeEventListener('visibilitychange', this.handleGestureVisibility);
+    this.unsubscribeInputMode?.();
+    this.unsubscribeInputMode = null;
+    this.gestureAdapter?.cancelActive();
+    this.gestureClient?.dispose();
+    this.gestureAdapter = null;
+    this.gestureClient = null;
+    this.inputModePanel?.dispose();
+    this.inputModePanel = null;
+    this.inputModeManager?.dispose();
+    this.inputModeManager = null;
 
     this.teardownLevel();
 
@@ -290,6 +361,8 @@ export class GameApp {
 
     this.loading = true;
     try {
+      this.gestureAdapter?.cancelActive();
+      this.gestureClient?.sendReset();
       this.teardownLevel();
       this.currentLevelIndex = index;
       const config = LEVELS[index];
@@ -395,6 +468,8 @@ export class GameApp {
       onStatusChanged: (status) => {
         if (status === 'victory' || status === 'defeat' || status === 'resolving') {
           this.slingshot?.cancelAim();
+          this.gestureAdapter?.cancelActive();
+          this.gestureClient?.sendReset();
         }
       },
       onVictory: (result) => this.handleVictory(result),
@@ -406,7 +481,7 @@ export class GameApp {
     this.levelState = levelState;
     this.session = session;
 
-    this.slingshot = new SlingshotController({
+    const slingshot = new SlingshotController({
       camera: this.camera!,
       domElement: this.renderer!.domElement,
       scene,
@@ -422,6 +497,8 @@ export class GameApp {
       projectileRadius: config.projectileRadius,
       onShotFired: () => this.session?.notifyShotFired(),
     });
+    slingshot.setExternalInputEnabled(this.inputModeManager?.mode === 'gesture');
+    this.slingshot = slingshot;
   }
 
   private teardownLevel(): void {
@@ -513,6 +590,30 @@ export class GameApp {
   private restartLevel(): void {
     this.loadLevel(this.currentLevelIndex);
   }
+
+  private applyInputMode(mode: InputMode): void {
+    this.inputModePanel?.setMode(mode);
+    const usesGesture = mode === 'gesture';
+    this.slingshot?.setExternalInputEnabled(usesGesture);
+    if (usesGesture) {
+      this.gestureClient?.connect();
+      return;
+    }
+    this.gestureAdapter?.cancelActive();
+    this.gestureClient?.disconnect();
+  }
+
+  private readonly handleGestureBlur = (): void => {
+    this.gestureAdapter?.cancelActive();
+    this.gestureClient?.sendReset();
+  };
+
+  private readonly handleGestureVisibility = (): void => {
+    if (document.hidden) {
+      this.gestureAdapter?.cancelActive();
+      this.gestureClient?.sendReset();
+    }
+  };
 
   // ---- Frame loop ------------------------------------------------------
 
@@ -650,6 +751,11 @@ export class GameApp {
       session: this.session,
       targets: this.targets,
       scorer: this.scorer,
+      inputModeManager: this.inputModeManager,
+      gestureClient: this.gestureClient,
+      gestureAdapter: this.gestureAdapter,
+      inputModePanel: this.inputModePanel,
+      setInputMode: (mode: InputMode) => this.inputModeManager?.setMode(mode),
       levelIndex: this.currentLevelIndex,
       levelCount: LEVELS.length,
       sessionScore: () => this.sessionScore,

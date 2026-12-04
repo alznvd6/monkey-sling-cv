@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import {
+  GestureProtocolError,
+  MAX_GESTURE_MESSAGE_LENGTH,
+  buildGestureResetMessage,
+  parseGestureMessage,
+} from '../../src/input/gestureProtocol';
+import { cancel, hello, release, state } from './fixtures';
+
+function encode(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+describe('parseGestureMessage', () => {
+  it('parses every v1 server message', () => {
+    expect(parseGestureMessage(encode(hello()))).toMatchObject({
+      type: 'hello',
+      service: 'monkey-sling-gesture',
+      cameraIndex: 0,
+    });
+    expect(parseGestureMessage(encode(state(4)))).toMatchObject({
+      type: 'state',
+      seq: 4,
+      phase: 'PULLING',
+      power: 0.5,
+    });
+    expect(parseGestureMessage(encode(release(5)))).toMatchObject({
+      type: 'release',
+      seq: 5,
+      power: 0.8,
+    });
+    expect(parseGestureMessage(encode(cancel(6)))).toMatchObject({
+      type: 'cancel',
+      reason: 'tracking lost',
+    });
+    expect(
+      parseGestureMessage(
+        encode({
+          version: 1,
+          type: 'status',
+          seq: 7,
+          level: 'error',
+          message: 'camera busy',
+        }),
+      ),
+    ).toMatchObject({ type: 'status', level: 'error' });
+  });
+
+  it('ignores unknown extra fields but rejects unknown types', () => {
+    expect(
+      parseGestureMessage(encode({ ...state(1), futureField: true })),
+    ).toMatchObject({ type: 'state' });
+    expect(() =>
+      parseGestureMessage(encode({ ...state(1), type: 'launch' })),
+    ).toThrow(GestureProtocolError);
+  });
+
+  it('rejects wrong versions and missing/duplicate hello fields', () => {
+    expect(() =>
+      parseGestureMessage(encode({ ...state(1), version: 2 })),
+    ).toThrow(/version/);
+    expect(() =>
+      parseGestureMessage(encode({ ...hello(), service: '' })),
+    ).toThrow(/service/);
+    expect(() =>
+      parseGestureMessage(encode({ ...hello(), cameraIndex: -1 })),
+    ).toThrow(/cameraIndex/);
+    expect(() =>
+      parseGestureMessage(encode({ ...hello(), mirrored: 'yes' })),
+    ).toThrow(/mirrored/);
+  });
+
+  it('enforces sequence and phase validity', () => {
+    expect(() => parseGestureMessage(encode(state(0)))).toThrow(/seq/);
+    expect(() => parseGestureMessage(encode(state(1.5)))).toThrow(/seq/);
+    expect(() =>
+      parseGestureMessage(encode(state(1, { phase: 'UNKNOWN' as never }))),
+    ).toThrow(/phase/);
+    expect(() =>
+      parseGestureMessage(encode(state(1, { gesture: 'Thumbs_Up' as never }))),
+    ).toThrow(/gesture/);
+  });
+
+  it('enforces numeric ranges instead of clamping arbitrary input', () => {
+    expect(() => parseGestureMessage(encode(state(1, { power: 1.2 })))).toThrow(
+      /power/,
+    );
+    expect(() =>
+      parseGestureMessage(encode(state(1, { steeringX: -2 }))),
+    ).toThrow(/steeringX/);
+    expect(() =>
+      parseGestureMessage(encode(state(1, { confidence: Number.NaN }))),
+    ).toThrow();
+    expect(() =>
+      parseGestureMessage(encode(state(1, { baselineSpan: 0 }))),
+    ).toThrow(/baselineSpan/);
+    expect(() =>
+      parseGestureMessage(encode(release(2, 1.5))),
+    ).toThrow(/power/);
+  });
+
+  it('requires booleans and non-empty reason strings', () => {
+    expect(() =>
+      parseGestureMessage(encode(state(1, { handPresent: 1 as never }))),
+    ).toThrow(/handPresent/);
+    expect(() =>
+      parseGestureMessage(encode(cancel(2, ''))),
+    ).toThrow(/reason/);
+    expect(() =>
+      parseGestureMessage(encode({ version: 1, type: 'status', seq: 1, level: 'warn', message: 'x' })),
+    ).toThrow(/level/);
+  });
+
+  it('rejects malformed JSON, non-objects, and oversized messages', () => {
+    for (const raw of ['not json', '[]', 'null', '"hello"', '{']) {
+      expect(() => parseGestureMessage(raw)).toThrow(GestureProtocolError);
+    }
+    const oversized = 'x'.repeat(MAX_GESTURE_MESSAGE_LENGTH + 1);
+    expect(() => parseGestureMessage(oversized)).toThrow(/large/);
+  });
+
+  it('builds the only browser command with the current version', () => {
+    expect(JSON.parse(buildGestureResetMessage())).toEqual({
+      version: 1,
+      type: 'reset',
+    });
+  });
+});

@@ -9,6 +9,7 @@ import type { HUD } from '../ui/HUD';
 import { LevelState } from './LevelState';
 import type { TrajectoryPreview } from './TrajectoryPreview';
 import { SLINGSHOT_TUNING } from './SlingshotConfig';
+import { mapGestureToOffset } from '../input/gestureMapping';
 
 export interface SlingshotControllerOptions {
   camera: THREE.PerspectiveCamera;
@@ -75,6 +76,8 @@ export class SlingshotController {
 
   private pointerId: number | null = null;
   private aiming = false;
+  private externalInputEnabled = false;
+  private gestureAiming = false;
   private useVirtual = false;
   private haveMovement = false;
   private pressX = 0;
@@ -125,6 +128,88 @@ export class SlingshotController {
     return this.drawRatioValue;
   }
 
+  get isGestureAiming(): boolean {
+    return this.gestureAiming;
+  }
+
+  /**
+   * Selects computer-vision or pointer ownership. Switching either way aborts
+   * any draw in progress without spending ammo.
+   */
+  setExternalInputEnabled(enabled: boolean): void {
+    if (this.externalInputEnabled === enabled) {
+      return;
+    }
+    this.externalInputEnabled = enabled;
+    if (enabled) {
+      if (this.aiming) {
+        this.endAim(false);
+      }
+    } else {
+      this.cancelGestureAim();
+    }
+  }
+
+  /** Starts a draw from validated gesture state. Returns false if refused. */
+  beginGestureAim(): boolean {
+    if (
+      !this.externalInputEnabled ||
+      this.aiming ||
+      !this.levelState.canAim ||
+      this.cameraController.isTransitioning()
+    ) {
+      return false;
+    }
+    this.aiming = true;
+    this.gestureAiming = true;
+    this.pointerId = null;
+    this.haveMovement = true;
+    this.drawRatioValue = 0;
+    this.offset.set(0, 0, 0);
+    this.projectileWorld.copy(this.restWorld);
+    this.syncPouch();
+
+    this.levelState.setState('aiming');
+    this.cameraController.lockInteraction(true);
+    this.loadedVisual.scale.setScalar(1.08);
+    this.dragOriginWorld.copy(this.restWorld);
+    this.useVirtual = false;
+    return true;
+  }
+
+  /** Applies normalized CV power/steering through the same draw constraints. */
+  updateGestureDraw(power: number, steeringX: number, steeringY: number): void {
+    if (!this.externalInputEnabled || !this.gestureAiming || !this.aiming) {
+      return;
+    }
+    const mapped = mapGestureToOffset(power, steeringX, steeringY);
+    this.offset.set(mapped.x, mapped.y, mapped.z);
+    this.haveMovement = mapped.back > 0;
+    this.updateFromOffset();
+  }
+
+  /** Releases through the normal fire path (ammo, reload, score, physics). */
+  releaseGestureAim(): void {
+    if (!this.externalInputEnabled || !this.gestureAiming) {
+      return;
+    }
+    this.gestureAiming = false;
+    if (!this.aiming) {
+      return;
+    }
+    this.haveMovement = true;
+    this.endAim(true);
+  }
+
+  /** Cancels a CV draw; never launches and never consumes ammo. */
+  cancelGestureAim(): void {
+    const wasGestureAiming = this.gestureAiming;
+    this.gestureAiming = false;
+    if (wasGestureAiming && this.aiming) {
+      this.endAim(false);
+    }
+  }
+
   /** Dev-only snapshot for the debug harness. */
   get debugInfo(): Record<string, unknown> {
     return {
@@ -137,6 +222,8 @@ export class SlingshotController {
       launched: this.launched.length,
       activeProjectiles: this.activeProjectileCount,
       useVirtual: this.useVirtual,
+      externalInput: this.externalInputEnabled,
+      gestureAiming: this.gestureAiming,
     };
   }
 
@@ -187,6 +274,7 @@ export class SlingshotController {
 
   /** Aborts any in-progress draw (used on camera switches, blur, resize). */
   cancelAim(): void {
+    this.gestureAiming = false;
     if (this.aiming) {
       this.endAim(false);
     }
@@ -223,6 +311,8 @@ export class SlingshotController {
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
 
     this.aiming = false;
+    this.gestureAiming = false;
+    this.externalInputEnabled = false;
     this.pointerId = null;
     this.cameraController.lockInteraction(false);
     this.loadedVisual.scale.setScalar(1);
@@ -266,7 +356,7 @@ export class SlingshotController {
   }
 
   private handlePointerDown = (event: PointerEvent): void => {
-    if (this.disposed || !event.isPrimary) {
+    if (this.disposed || this.externalInputEnabled || !event.isPrimary) {
       return;
     }
     if (event.pointerType === 'mouse' && event.button !== 0) {
@@ -327,6 +417,7 @@ export class SlingshotController {
 
   private beginAim(event: PointerEvent): void {
     this.aiming = true;
+    this.gestureAiming = false;
     this.pointerId = event.pointerId;
     this.pressX = event.clientX;
     this.pressY = event.clientY;
