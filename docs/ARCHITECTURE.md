@@ -283,3 +283,37 @@ performance data are in `docs/M5_RESUME_REPORT.md` and
   metres of camera translation (or moving a target/crate, which is forbidden) and would
   break the first-person fork framing. This is the one unmet M4 POV visibility criterion;
   Side, Isometric, and Orbit views show every monkey.
+
+## Computer vision input (CV edition)
+
+An optional gesture mode sits beside pointer input without changing rendering,
+physics, gameplay tuning, camera presets, or level data.
+
+```text
+webcam → VisionWorker (Python thread) → GestureProcessor → GestureService
+       → ws://127.0.0.1:8765 (protocol v1) → GestureInputClient
+       → GestureInputAdapter → SlingshotController external-input API
+```
+
+- `tools/gesture_control/` owns the camera, MediaPipe recognizer, pure state
+  machine, protocol, and tests. It never imports game code.
+- `src/input/gestureProtocol.ts` validates every server frame; `GestureInputClient`
+  owns the socket, handshake, sequence, and reconnect; `GestureInputAdapter`
+  owns at most one draw and forwards a release only while that draw is active;
+  `gestureMapping.ts` maps normalized power/steering into the existing draw
+  volume; `InputModeManager` selects `pointer` or `gesture`.
+- `SlingshotController` keeps its pointer path intact and adds
+  `setExternalInputEnabled`, `beginGestureAim`, `updateGestureDraw`,
+  `releaseGestureAim`, and `cancelGestureAim`. Gesture release reuses
+  `endAim(true)` → `fire()`, so ammo, reload, HUD, preview, and physics are
+  shared.
+- `GameApp` cancels gesture draws and requests a Python reset on mode, camera,
+  level, outcome, blur, and visibility changes. `InputModePanel` shows mode,
+  connection, phase, hand/power/steering, calibration, and errors.
+- Python only sends `hello/state/release/cancel/status`; the browser may only
+  send `reset`. The service binds loopback, checks origins, limits frames, and
+  allows one client.
+
+Design and protocol: `docs/COMPUTER_VISION_DESIGN.md`. Setup:
+`COMPUTER_VISION_SETUP.md`. Evidence and limitations:
+`CV_INTEGRATION_REPORT.md`.

@@ -200,6 +200,37 @@
 - `npm run build` passes (existing chunk-size advisory only). Peak 1-5 view: 52 bodies,
   594 draw calls, 147,878 triangles; draw-call reduction is left to M6.
 
+## CV-1 - Hand Gesture Input (implemented; one manual acceptance run outstanding)
+- [x] Local Python 3.12/MediaPipe service with a pure, tested state machine
+- [x] Versioned loopback WebSocket protocol with validation and reset
+- [x] TypeScript client/adapter/panel driving the existing slingshot
+- [x] Lifecycle safety across mode, camera, level, outcome, blur, and visibility
+- [x] Python, TypeScript, build, scripted-browser, and real-camera validation
+- [ ] Human open-palm → fist → pull → release acceptance run
+
+**Implemented**
+- `tools/gesture_control/`: `config`, pure `gesture_core`, lazy `vision`,
+  protocol v1, gesture service, atomic model downloader, diagnostic lab, and
+  39 stdlib tests. Loopback-only, origin-checked, one client, 20 Hz state.
+- `src/input/`: strict protocol parser, WebSocket client (handshake, sequence,
+  reconnect, fatal-error recovery), adapter with cancel suppression, mapping,
+  and mode manager. `src/ui/InputModePanel.ts` exposes mode, connection,
+  phase, hand, power, steering, calibration, reset, and errors.
+- `SlingshotController`: external-input API reusing the pointer launch path;
+  `GameApp` wires CV and cancels draws/resets Python at every boundary.
+- 41 Vitest tests, including fake-WebSocket one-launch and zero-launch
+  scenarios. `npm run build` passes (94 modules; existing chunk advisory).
+
+**Verification** (`CV_INTEGRATION_REPORT.md`, `docs/screenshots/cv/`)
+- Python 39/39, TypeScript 41/41, build pass.
+- Headless Chrome with a scripted v1 stream: 11/11 checks; pointer drag fired
+  one shot, gesture release fired exactly one, cancel/camera-switch added none.
+- Real camera/service: 7/7 checks; handshake, live sequence, panel telemetry,
+  no unattended shots, clean pointer return.
+- Not yet performed: a human fist/pull/release in front of the real service.
+  This is recorded as partial, not claimed as verified. Mac/Linux and
+  non-Chrome browsers are untested.
+
 ## M6 - Visual Polish & Asset Production (next)
 - [ ] Final stylized models and materials
 - [ ] Effects, audio, animations, and HUD polish

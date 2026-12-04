@@ -1,0 +1,472 @@
+# CV Integration Report
+
+Date: 2026-12-04
+Repository: `D:\Projects\monkey-sling-cv` (standalone CV edition)
+Original game: `D:\Projects\monkey-sling` (read-only during this work)
+Reference lab: `D:\gesture_test` (read-only source)
+
+## 1. Executive summary
+
+The complete Monkey Sling game (M1–M5) now lives in a separate repository with
+an optional computer-vision input mode. A local Python 3.12 service reads a
+webcam with MediaPipe, runs a deterministic gesture state machine, and streams
+small numeric messages over a versioned loopback WebSocket. A typed browser
+client validates every frame; an adapter turns validated releases into the
+existing `SlingshotController` draw/launch path. Pointer input remains the
+default and is unchanged.
+
+Implemented and verified:
+
+- Full game build and existing M1–M5 behavior (pointer drag, four cameras,
+  levels, scoring, lifecycle).
+- Python service, recognizer core, protocol, model downloader, and live lab.
+- Versioned protocol v1 with origin checks, size limits, sequence ordering,
+  handshake, reconnect, single-client policy, and reset.
+- Browser client/adapter/manager/panel and slingshot external-input API.
+- 39 Python tests, 41 TypeScript tests, production build, 11/11 scripted
+  browser checks, and 7/7 checks against the real camera service.
+
+Outstanding acceptance item: a human has not yet performed the fist/pull/
+release gesture in front of the real service in this automated session.
+Recognition, camera stream, protocol, UI, and the deterministic launch/cancel
+pipeline are separately verified. See Section 14.
+
+## 2. Requirements and acceptance criteria
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Separate repository containing the whole game | Complete | `D:\Projects\monkey-sling-cv`, main branch, full M1–M5 tree |
+| Python OpenCV/MediaPipe gesture service | Complete | `tools/gesture_control/`, camera opened during validation |
+| Versioned localhost WebSocket protocol | Complete | Protocol v1 in `protocol.py` / `gestureProtocol.ts` |
+| TypeScript input client/adapter driving `SlingshotController` | Complete | `src/input/`, controller external API, tests |
+| CV UI controls and status | Complete | `InputModePanel`, screenshots in `docs/screenshots/cv/` |
+| Tests and setup/download scripts | Complete | 39 Python + 41 TS tests; `download_model.py` |
+| Documentation | Complete | README, design, setup, debugging, this report |
+| Build passes | Complete | `npm run build`, 94 modules, one chunk-size advisory |
+| Original repository untouched | Complete for tracked source | HEAD `aa1da55`, tracked tree clean; see Section 3 |
+| `D:\gesture_test` untouched | Complete | Hashes/timestamps in Section 4 |
+| No push / no GitHub creation | Honored | No network Git operations |
+| No global package installs | Honored | Local venv and local `node_modules` |
+| No runtime dependency on `D:\gesture_test` | Complete | No path references; identical standalone model |
+
+## 3. Repository procedure and isolation
+
+- The new repository was created by cloning the original locally
+  (`git clone --no-hardlinks`), then renaming the branch to `main`. It contains
+  the full game history through M5 (`aa1da55`).
+- A remote entry named `origin` exists in Git config, but it was not contacted:
+  no fetch, no push, no upstream tracking, no GitHub repository created.
+- All installs, builds, tests, and Git writes happened in
+  `D:\Projects\monkey-sling-cv`:
+  - `npm install` created a local `node_modules`.
+  - Python packages live only in `tools/gesture_control/.venv`.
+  - No global npm/pip installs were performed.
+- No `robocopy /MIR`, no mirroring, and no destructive copy was used against
+  the original.
+- Original repository check:
+  - Branch: `master`; HEAD: `aa1da55`.
+  - `git status --porcelain` shows no tracked modifications.
+  - The only untracked entry is `.qoder/settings.local.json`, IDE/tool
+    metadata created by the development environment during the session. It is
+    not game source and was left in place because the task forbids deleting
+    files in the original repository. No trackable game file changed.
+  - The original still builds/runs from its own checkout; nothing in the CV
+    edition imports or writes to it.
+- Documentation and screenshots added here are new files; no existing game
+  documentation was rewritten except additive sections in `README.md`,
+  `docs/ARCHITECTURE.md`, and `docs/MILESTONES.md`.
+
+## 4. Dedicated audit of `D:\gesture_test`
+
+This section records the required read-only audit. Every operation on this
+directory was a read; nothing was renamed, moved, deleted, or reformatted.
+
+### 4.1 Directory structure (source only)
+
+```text
+D:\gesture_test\
+├── gesture_test.py              # single-file webcam lab (~1 file app)
+├── requirements.txt             # mediapipe, opencv-contrib-python, numpy
+├── README.md                    # interaction design, tuning, manual checklist
+├── models\
+│   └── gesture_recognizer.task  # MediaPipe float16 model, 8,373,440 bytes
+└── .venv\                       # local Python 3.12 environment
+```
+
+The project is not a Git repository. There is no game code, no WebSocket, and
+no browser component.
+
+### 4.2 Reused components
+
+| Component | Decision | Reason |
+|---|---|---|
+| `models/gesture_recognizer.task` | Reused as an asset (identical SHA-256) | Official pretrained MediaPipe gesture model; no training needed. Stored/gitignored in the new repo. |
+| MediaPipe Tasks Gesture Recognizer, VIDEO mode | Reused | Proven in the lab; gives per-hand landmarks and gesture categories. |
+| Confidence defaults (0.6/0.6/0.6, score 0.65) | Reused | Sensible starting values; unchanged unless calibrated. |
+| Temporal filtering (5-frame history, 4 stable, EMA 0.25, 0.2 s loss, 3 % edge) | Reused | Stable behavior already documented and tested. |
+| Palm-span shrink as power proxy | Reused | No depth sensor; span is the available appearance signal. |
+| Inverse lateral steering concept | Reused | Slingshot-style left/right aiming. |
+| State names `WAIT_FOR_OPEN_PALM/IDLE/PULLING/RELEASE` | Reused | Clear and already modelled in the lab. |
+| Safety idea (loss/edge cancel, fresh palm after cancel, one release per pull) | Reused and strengthened | Prevents unintended shots. |
+| Python 3.12 constraint | Reused | MediaPipe 1.1.1 has no 3.13/3.14 wheels. |
+
+### 4.3 Modified components
+
+| Component | Change | Reason |
+|---|---|---|
+| Single-file application | Split into `config.py`, `gesture_core.py`, `vision.py`, `protocol.py`, `gesture_service.py`, `download_model.py` | Testability, separation of pure logic from I/O, maintainable service. |
+| State machine | Extracted into a pure `GestureProcessor`; added snapshots, events, calibration guards, display timers | Deterministic tests without a camera. |
+| Aim center | Uses palm landmarks `(0,5,9,13,17)` instead of all 21 | The full-landmark mean jumps when fingers open for release. |
+| Release values | Tracks peak power and latest steering separately | Opening the hand changed the current aim and could erase power in the original one-variable flow. |
+| Steering mapping | Neutral at the anchor, normalized to `[-1,1]`, deadzone 0.12, full scale 0.9 | The game needs a centred aim; the lab defaulted to rightward. |
+| Release threshold | Added `min_release_power = 0.20` | 0.20 maps to 0.48 m, clearing the game's 0.45 m `minDraw`; the lab's raw shrink threshold could produce a release the game would reject. |
+| Baseline calibration | Reject spans outside 40–500 px; reset smoothing at engage; report messages | Prevents division by impossible spans and explains failures. |
+| Camera lifecycle | Worker owns camera/recognizer, bounded read failures, reset on last disconnect, cleanup on stop | The lab could leave resources running or pull a stale frame. |
+| Lab script | Rewritten on top of the shared core/vision; kept mirrored preview, help/debug, `R` reset, `--selftest` | One behavior source for lab and game; no duplicated state machine. |
+| Dependencies | Added `websockets==15.0.1`; kept the three lab pins | Required for the localhost service. |
+
+### 4.4 Replaced components
+
+| Original | Replacement | Reason |
+|---|---|---|
+| Terminal JSON event log (`RELEASE`/`CANCEL` with wall-clock timestamps, `aim_x/aim_y`, default rightward aim) | Protocol v1 `state/release/cancel/status` over WebSocket with monotonic `seq`, normalized power/steering, no wall-clock dependency | Game integration needs ordered, validated, reconnect-safe messages; the old format was a sample for a future consumer. |
+| “Future Pygame controller” consumer | `GestureInputClient` → `GestureInputAdapter` → `SlingshotController` | The game is TypeScript/Three.js, not Pygame. |
+| Pygame-specific terminology/readme | New design/setup/debug docs | Keep accurate project documentation. |
+| Ad-hoc manual-only verification | Pure unit tests + fake-WebSocket browser tests + scripted protocol run | Repeatable regression coverage. |
+
+### 4.5 Excluded components
+
+| Excluded | Reason |
+|---|---|
+| `.venv/` | Machine-specific, large; recreated locally with Python 3.12. |
+| Lab README text as-is | Describes a standalone lab/Pygame plan; superseded by current docs. |
+| Other MediaPipe gesture categories | Only `Open_Palm` and `Closed_Fist` are used by design. |
+| Multi-hand, depth, custom training, Pygame | Explicitly out of scope. |
+| Wall-clock timestamps | Not needed for a live local stream; ordering uses `seq`. |
+
+### 4.6 Bugs found in the reused logic and fixes
+
+| Bug | Impact | Fix |
+|---|---|---|
+| Release used the current (post-open) hand position for aim | Aim could snap on release | Peak power + latest steering captured during the pull |
+| Aim center averaged all landmarks | Fingers opening changed the aim | Palm-only landmarks |
+| Release could be weaker than the game's minimum draw | Recognized release but no launch | Minimum release power 0.20 (0.48 m > 0.45 m) |
+| Recognizer created before camera; cleanup not guaranteed | Camera/model leak on error | Single owner + `finally` cleanup |
+| Unbounded camera read failures | Worker could spin | Consecutive-failure bound and fatal error |
+| Camera kept its last pull after browser close | Stale state on reconnect | Last-disconnect reset request |
+| No protocol/sequence/limits | Any page could inject arbitrary data | Version, shape, range, size, origin, sequence checks |
+| Client could stay attached to a fatally broken socket | Manual recovery impossible | Detach/null the socket on fatal error; mode toggle retries |
+
+### 4.7 Audit tests and unchanged confirmation
+
+- The reference lab's own `--selftest` was not modified; the new suite is a
+  separate implementation.
+- Reference file hashes (read-only evidence):
+
+```text
+f7b8922c77988076eb8bc2d20269473a7396ab0d2b9c53c0b6aa0a8ebf6191d2  gesture_test.py
+9d93f7f61497f261d5f08434873dac294c92f4b37eece207cb26d1850cb3f03b  requirements.txt
+8d363c1809dbbdb4ec820fb238bccb1a219b5a052819f6a62a0ab56a0e3ec5cd  README.md
+97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482  models/gesture_recognizer.task
+```
+
+- New model hash is identical:
+  `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482`.
+- The newest source file timestamp in `D:\gesture_test` is
+  `2026-10-27 09:10` (`gesture_test.py`); `requirements.txt` is
+  `2026-10-26 20:55`; `README.md` is `2026-10-26 20:56`. No file has a
+  timestamp from this work session.
+- `D:\gesture_test` is not a Git repository, so hash + timestamp inspection is
+  the available proof. It remains byte-identical by SHA-256 and was only read.
+- No code in the new repository references `D:\gesture_test`; a search for the
+  path/name outside the new, independent `tools/gesture_control/gesture_test.py`
+  lab returns nothing.
+
+## 5. Original game audit and integration points
+
+The M1–M5 architecture was preserved:
+
+- Rendering (`Renderer`, `GameLoop`), camera (`CameraController`), physics
+  (`PhysicsWorld`, `PhysicsSync`), world/levels, gameplay, and UI remain
+  separate.
+- Gesture input is a sibling of pointer input inside the existing gameplay
+  layer; it does not read or write physics directly.
+- `SlingshotController` gained an explicit external-input API:
+  `setExternalInputEnabled`, `beginGestureAim`, `updateGestureDraw`,
+  `releaseGestureAim`, `cancelGestureAim`, plus read-only `isGestureAiming`.
+  Gesture release calls the same `endAim(true)` path as pointer release, which
+  checks ammo/status/draw and fires through the existing `fire()`.
+- Pointer input is ignored while external input is enabled, and a pointer aim
+  clears the gesture flag; the two modes cannot own a draw simultaneously.
+- `GameApp` owns the client/adapter/panel/manager and cancels gesture draws at
+  every lifecycle boundary. Camera changes never move physics or gameplay state.
+- No gameplay tuning, level data, scoring, or physics constants were changed for
+  CV. `SLINGSHOT_TUNING` is imported, not modified.
+
+## 6. Python service implementation
+
+| Module | Summary |
+|---|---|
+| `config.py` | Frozen defaults: 640×480 camera 0, confidences 0.6, score 0.65, 5/4/3 history, EMA 0.25, 0.2 s loss, 3 % edge, 15 % center, shrink 0.04–0.25, min release 0.20, steering deadzone 0.12 / scale 0.9, vertical off, 40–500 px baseline, 127.0.0.1:8765, 20 Hz, 4096-byte inbound, Vite origin allowlist, env override. |
+| `gesture_core.py` | Pure `GestureProcessor` with palm-only center, EMA, stability, peak-power/latest-steering release, calibration guards, cancel/reset semantics, snapshots/events, legacy log. |
+| `vision.py` | Lazy imports; recognizer builder, camera open, mirrored frames, VIDEO timestamps, detection extraction, typed errors. |
+| `protocol.py` | v1 builders/encoder, sanitised finite values, inbound `reset`-only parser, `ProtocolError`. |
+| `gesture_service.py` | `VisionWorker` thread (camera/recognizer ownership, reset, failure bound), `GestureService` (single client, hello, 20 Hz state, events first, origin/size checks, 1008/1013), loopback-only CLI with graceful stop. |
+| `download_model.py` | Atomic download, length check, SHA-256 print/verify, `--force`, existing-file reuse. |
+| `gesture_test.py` | Diagnostic lab on the shared core; mirrored preview, landmarks, span/shrink, anchor/aim, power, history, help/debug, `--selftest`. |
+
+Validation details:
+
+- Camera opened successfully in this environment (`VideoCapture(0).isOpened()`
+  true) and the real service ran with MediaPipe 1.1.1.
+- The worker publishes a snapshot before events, so the browser sees the pull
+  state that produced a release.
+- The service drops queued data when no client is connected and resets the
+  worker when the last browser disconnects.
+- Read failures are bounded; fatal camera/model errors surface as service
+  errors instead of a busy loop.
+
+## 7. Protocol v1
+
+- Transport: single WebSocket `ws://127.0.0.1:8765`, JSON text, no compression.
+- Handshake: `hello` immediately after accept; browser is “connected” only after
+  a valid hello with service `monkey-sling-gesture`.
+- State: 20 Hz with fields `seq/phase/handPresent/gesture/confidence/power/
+  steeringX/steeringY/calibrated/baselineSpan/centered/calibrationMessage`.
+- Events: `release(power, steeringX, steeringY)`, `cancel(reason)`,
+  `status(info|error, message)`, all with monotonic `seq` starting at 1.
+- Inbound: only `{"version":1,"type":"reset"}`. Oversize/invalid
+  UTF-8/JSON/version/command → close 1008. A new client replaces the old one
+  with 1013.
+- Limits: 4096-byte inbound; 16,384-character outbound parser cap.
+- Origin: loopback Vite dev/preview defaults; `MONKEY_SLING_CV_ORIGINS`
+  replaces them; disallowed origin → 1008.
+- Browser: 4 s handshake timeout, 2 s reconnect delay, stale/duplicate `seq`
+  ignored non-fatally, malformed/version/service/binary errors fatal, sequence
+  reset on every hello.
+
+The exact schema and rationale are in `docs/COMPUTER_VISION_DESIGN.md`.
+
+## 8. Browser input architecture
+
+```text
+GameApp
+ ├─ InputModeManager ('pointer' | 'gesture')
+ ├─ InputModePanel (mode, connection, telemetry, reset, errors)
+ ├─ GestureInputClient (WebSocket, validation, reconnect)
+ └─ GestureInputAdapter (owns one draw; release gating)
+      └─ SlingshotController (existing draw/launch)
+```
+
+- `gestureProtocol.ts` rejects wrong versions, unknown types/phases/gestures,
+  out-of-range numbers, invalid sequences, empty/long strings, binary/oversize
+  frames, and non-object JSON. It never trusts a field.
+- `GestureInputClient` never applies gameplay state. It only reports status,
+  messages, and errors, and owns reset/connect/disconnect.
+- `GestureInputAdapter` begins a draw only from `PULLING` while unsuppressed;
+  updates from state; forwards a release only while it owns an active draw;
+  treats PULLING→non-PULLING without a release as a cancel; latches suppression
+  after cancel until non-PULLING; exposes `cancelActive()` for lifecycle.
+- `gestureMapping.ts` is pure and clamped; non-finite values become neutral.
+- `InputModePanel` uses static markup and `textContent` for server text; no
+  server string is interpreted as HTML.
+
+## 9. Gameplay mapping and safety
+
+Mapping (world units, +X fires):
+
+```text
+back = power * 2.4
+x    = -back
+z    = steeringX * 0.5
+y    = steeringY >= 0 ? -steeringY * 0.95 : -steeringY * 0.70
+```
+
+The controller clamps to the existing volume/cone and derives `drawRatio`,
+speed 10–40 m/s, preview, ammo, reload, and physics exactly as pointer input.
+
+Three independent launch gates:
+
+1. Python: confirmation + peak power ≥ 0.20 + once per pull.
+2. Adapter: release only while owning an active, unsuppressed draw.
+3. Controller: external mode + `canAim` + ammo + draw ≥ 0.45 m + level/camera
+   state; launch goes through the normal fire path.
+
+Cancellation (hand loss, edge, reset) cannot launch and cannot spend ammo. State
+frames alone never launch. A release delayed until after a cancel is ignored.
+
+## 10. Lifecycle, camera, and level integration
+
+| Event | Result |
+|---|---|
+| Switch pointer↔gesture | Cancel draw; client connect/disconnect; external input toggled; stale pointer draw ended |
+| Camera button | `cancelAim()` + adapter cancel + service reset; camera transition refuses new gesture draws |
+| Level load / replay / next | Adapter cancel + reset; old slingshot disposed; new controller starts in the current mode |
+| Victory / defeat / resolving | Cancel + reset; `canAim` already refuses |
+| Recalibrate | Cancel + reset; fresh open palm required |
+| Window blur / tab hidden | Cancel + reset |
+| Connection lost / protocol error | Adapter cancel; new draws refused until connected and non-PULLING |
+| Last browser disconnect | Python worker reset requested |
+| `GameApp.stop()` | Timers/listeners/panel/client/adapter disposed; external input disabled |
+
+No gesture path modifies camera transforms, physics, levels, or score.
+
+## 11. UI
+
+The Input panel shows:
+
+- Mouse/Touch vs Hand Gesture, with active state and ARIA pressed.
+- Connection dot + label (Off, Connecting, Connected, Not running, error,
+  protocol error), upgraded to `Camera N · live` after hello.
+- Phase (Waiting/Ready/Pulling/Released, “(paused)” when suppressed), hand and
+  confidence, power meter, steering bar (Left/Centre/Right), calibration hint.
+- Recalibrate (gesture + connected only) and an error line.
+
+Pointer mode collapses the panel to mode + status. CSS matches the existing
+glass HUD and includes responsive rules; server strings are text, not HTML.
+
+Screenshots:
+
+- `docs/screenshots/cv/01-scripted-gesture-mode.png` — scripted stream,
+  Connected, one shot spent, isometric.
+- `docs/screenshots/cv/02-pointer-mode.png` — pointer mode, telemetry hidden,
+  disconnected.
+- `docs/screenshots/cv/03-real-camera-service.png` — real service, camera 0
+  live, Waiting/No hand, zero shots.
+
+## 12. Model and dependency management
+
+Python (`tools/gesture_control/requirements.txt`):
+
+```text
+mediapipe==1.1.1
+opencv-contrib-python==5.0.0.93
+numpy==2.5.4
+websockets==15.0.1
+```
+
+- Python 3.12 is required (MediaPipe wheels); the venv lives only under
+  `tools/gesture_control/.venv`.
+- Model: official MediaPipe Gesture Recognizer float16, 8,373,440 bytes,
+  SHA-256 `97952348...2b0482`. It is gitignored, so no large binary is
+  committed; `download_model.py` can fetch it and verify.
+- Existing-model path tested: the downloader reports “Model already present”
+  with size/hash and does not replace it.
+
+Node:
+
+- Existing runtime deps unchanged (`three`, `@dimforge/rapier3d`).
+- Added dev-only `vitest ^5.1.2` (local) for the CV tests.
+- Added scripts `test`, `test:watch`, `test:python`.
+- No other dependency was added; the browser tests use an injected fake
+  WebSocket and require no browser automation package.
+
+`.gitignore` now excludes `__pycache__/`, `.pyc`, `.venv/`,
+`tools/gesture_control/.venv/`, `tools/gesture_control/models/*.task|*.part`,
+and `tools/gesture_control/logs/`.
+
+## 13. Verification evidence
+
+Commands run in `D:\Projects\monkey-sling-cv`:
+
+| Command | Result |
+|---|---|
+| `npm run build` | Pass; 94 modules; JS 700.82 kB, CSS 15.70 kB; only the existing chunk-size advisory |
+| `npm test` | 41/41 tests in 6 files |
+| `python -m unittest discover -s tests -t .` (venv, tools/gesture_control) | 39/39 in ~1.3 s |
+| `python gesture_test.py --selftest` | 39/39, no camera |
+| `python download_model.py` | Reuses model, prints size + SHA-256 |
+| `pip list` | mediapipe 1.1.1, numpy 2.5.4, opencv-contrib-python 5.0.0.93, websockets 15.0.1 |
+
+TypeScript test coverage (Vitest):
+
+- `gestureProtocol` 8: valid messages, extra fields, wrong version/service,
+  sequence/phase/gesture/range checks, booleans/strings, malformed/oversize,
+  reset serialisation.
+- `GestureInputClient` 9: handshake, fatal malformed, manual retry, state before
+  hello/binary/duplicate hello, stale sequence, reset gating, handshake
+  timeout+retry, unexpected-close reconnect/sequence reset, explicit disconnect.
+- `GestureInputAdapter` 10: begin once/stream, never launch from state, final
+  draw before one release, ignored release, cancel suppression until
+  non-PULLING, missing-release cancel, refused begin, `cancelActive`, idle
+  frames, telemetry zeroing.
+- `gestureMapping` 5: power/steering/vertical signs, clamps, non-finite.
+- `InputModeManager` 4: default, notifications, no-op same mode, unsubscribe.
+- `gestureIntegration` 5: scripted release = exactly 1 launch;
+  pull→cancel→release = 0; pull→IDLE→release = 0; app cancel blocks release;
+  stale sequences.
+
+Python test coverage (39): state machine engage/release, weak pull, cancel/reset,
+steering direction/clamp/deadzone, vertical flag, peak-power/latest-aim
+regression, finger-spread aim stability, tracking loss exactly once, edge
+cancel, invalid baseline; protocol outbound fields/sanitisation, inbound reset,
+malformed/oversize/version; service hello/state/sequence, bad origin 1008,
+reset forwarding, malformed 1008, replacement 1013, last-disconnect reset.
+
+Real browser validation (headless Chrome via CDP, local Vite):
+
+Scripted v1 server (no camera) — **11/11**:
+
+1. App boots pointer/side, 0 shots.
+2. Real pointer drag fires exactly 1 shot (draw ratio 0.846).
+3. Isometric switch settles; 4. Side switch settles.
+5. Gesture client connects and handshakes.
+6. Scripted fist pull + release = exactly 1 launch.
+7. Cancel scenario + camera switch mid-pull = no additional shots.
+8. Gesture mode stays connected, external input on, no error.
+9. Adapter idle after cancel/idle frames.
+10. Pointer mode disconnects and hides telemetry.
+11. No uncaught page exceptions/console errors.
+
+Real Python service + camera — **7/7**:
+
+- Handshake accepted, service/camera fields correct, `Camera 0 · live`.
+- Live state stream reaches the panel (seq 4 → 15, Waiting/No hand).
+- No ammo spent by an unattended stream.
+- Pointer mode disconnects cleanly.
+- No page errors.
+- Actual fist/pull/release by a human was not performed (see Section 14).
+
+Screenshots are committed under `docs/screenshots/cv/`.
+
+## 14. Limitations, completion status, and remaining work
+
+Completion matrix:
+
+| Area | Status |
+|---|---|
+| Game preserved (M1–M5) and buildable | **Complete** |
+| Python service + recognizer core + protocol | **Complete** |
+| Browser client/adapter/UI/lifecycle | **Complete** |
+| Automated tests + build | **Complete** |
+| Real camera service handshake/state stream | **Complete** |
+| Human gesture → real launch in the game | **Partial — not performed** |
+| macOS/Linux, Firefox/Safari, long sessions | **Not tested** |
+| Physical latency/comfort across users/lighting | **Not tested** |
+
+Remaining manual acceptance (about 5 minutes):
+
+1. Start the service and `npm run dev`; open the game.
+2. Select Hand Gesture; confirm Connected and `Camera 0 · live`.
+3. Open palm until Ready, close fist, pull back ≥ 20 %, open palm: exactly one
+   shot, no duplicate.
+4. Pull, then hide the hand or leave the edge: cancel, zero shots/ammo.
+5. Pull, switch camera or level mid-pull: cancel, zero shots/ammo.
+6. Confirm pointer mode still drags/fires after switching back.
+
+Known limitations:
+
+- Palm-span power is a proxy; orientation, lighting, camera distance, and hand
+  shape affect calibration.
+- Single hand, single browser client, no identity/anti-spoofing.
+- Vertical aim exists in the protocol/mapping but is disabled in the recognizer.
+- The service is a loopback developer tool; no TLS/auth because it binds
+  loopback and accepts only `reset`.
+- Cross-platform and non-Chrome behavior are unverified.
+- The original repository contains untracked IDE metadata (`.qoder/`) that this
+  work did not create intentionally and did not delete. No tracked game file
+  changed.
+
+No known code-level blockers remain. The implementation is complete and
+automated-verified; the one outstanding item is the human gesture acceptance
+run above, which automation cannot honestly substitute for.
