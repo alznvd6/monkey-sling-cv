@@ -57,7 +57,7 @@ def python_312() -> list[str] | None:
         candidates.append([override])
     if os.name == "nt":
         candidates.append(["py", "-3.12"])
-    candidates.extend([["python3.12"], ["python3"]])
+    candidates.extend([["python"], ["python3.12"], ["python3"]])
     if sys.version_info[:2] == (3, 12):
         candidates.append([sys.executable])
 
@@ -143,7 +143,7 @@ def ensure_gesture_environment(no_install: bool, reinstall: bool) -> Path | None
 
 
 def free_port(preferred: int) -> int:
-    for port in range(preferred, preferred + 40):
+    for port in range(preferred, min(preferred + 40, 65536)):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             try:
                 probe.bind(("127.0.0.1", port))
@@ -195,6 +195,8 @@ def main() -> int:
     parser.add_argument("--no-install", action="store_true", help="skip dependency installation")
     parser.add_argument("--reinstall", action="store_true", help="force dependency reinstalls")
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        fail("--port must be between 1 and 65535.")
 
     try:
         ensure_node_dependencies(args.no_install, args.reinstall)

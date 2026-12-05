@@ -29,10 +29,10 @@ packages, Python packages, and the MediaPipe model, so it can take a few
 minutes; later runs start almost immediately. Press **Ctrl+C** in that terminal
 to stop everything.
 
-On Windows, if `python` does not point at Python 3.12, use the launcher directly:
+On Windows, the Python launcher also works:
 
 ```powershell
-py -3.12 run.py
+py run.py
 ```
 
 `run.py` finds Python 3.12 itself for the gesture service, so the Python version
