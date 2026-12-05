@@ -15,7 +15,7 @@ from config import CLOSED_FIST, IDLE, PULLING, RELEASE, GestureConfig
 from gesture_core import GestureEvent, GestureSnapshot
 from gesture_service import GestureService
 
-try:  # NumPy is only needed for the frame-level resilience tests.
+try:
     import numpy as np
 except ImportError:  # pragma: no cover - exercised only in slim environments
     np = None
@@ -97,8 +97,6 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             server_port=0,
             state_hz=50.0,
             allowed_origins=("http://127.0.0.1:5173",),
-            # Exercise the real preview lifecycle on an ephemeral port; no
-            # frames are encoded until a browser connects to the stream.
             preview_enabled=True,
             preview_port=0,
         )
@@ -256,8 +254,6 @@ class VisionWorkerResilienceTests(unittest.TestCase):
         ):
             with self.assertRaises(RuntimeError):
                 worker._loop(self.FakeCapture(frames=100), object())
-        # A failed frame is skipped entirely: feeding a phantom "no hand"
-        # observation would cancel a live pull on a single native hiccup.
         self.assertEqual(snapshots, [])
 
     def test_one_failed_frame_is_skipped_and_the_worker_recovers(self) -> None:
@@ -276,7 +272,7 @@ class VisionWorkerResilienceTests(unittest.TestCase):
             worker._loop(self.FakeCapture(frames=100), object())
 
         self.assertEqual(calls["count"], 4)
-        self.assertEqual(len(snapshots), 3)  # the skipped frame published nothing
+        self.assertEqual(len(snapshots), 3)
 
 
 if __name__ == "__main__":

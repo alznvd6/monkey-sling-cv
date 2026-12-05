@@ -86,8 +86,6 @@ def _finger_score(
     if chain_length < 1e-6:
         return 0.0
     straightness = min(1.0, _distance(points[mcp], points[tip]) / chain_length)
-    # Straightness alone is bimodal but a fully straight finger can still be
-    # reported as 1.0 while pointing at the camera; the PIP angle corroborates.
     angle = _angle_deg(points[mcp], points[pip], points[tip])
     angle_score = min(1.0, max(0.0, (angle - 60.0) / 110.0))
     return 0.7 * straightness + 0.3 * angle_score
@@ -104,8 +102,6 @@ def _thumb_score(
     if chain_length < 1e-6:
         return 0.0
     straightness = min(1.0, _distance(points[base], points[tip]) / chain_length)
-    # Distance from the thumb tip to the *index* base: a spread thumb points
-    # away from it, a folded thumb lies across the palm beside it.
     separation = _distance(points[tip], points[5]) / max(palm_size, 1e-6)
     return 0.4 * straightness + 0.6 * min(1.0, separation)
 
@@ -132,14 +128,8 @@ def classify_shape(
     points = [_point(landmark, width, height) for landmark in landmarks]
     palm_size = palm_size_px(landmarks, width, height)
     if palm_size < 8.0:
-        # No usable scale: fall back to the model label rather than declaring
-        # a fist from collapsed geometry.
         return ShapeObservation(None, 0.0, 0, reason="palm too small")
 
-    # A finger is only informative when its joints are actually distinct.
-    # MediaPipe occasionally collapses two joints onto one point; treating the
-    # resulting zero-length segment as a straight finger would read an open
-    # palm from no data at all.
     min_segment = max(0.04 * palm_size, 2.0)
     usable = 0
     chain_lengths = []
@@ -153,8 +143,6 @@ def classify_shape(
         if sum(1 for segment in segments if segment >= min_segment) >= 2:
             usable += 1
     if usable < 2:
-        # No finger information: fall back to the model label instead of
-        # inventing a gesture (and especially instead of an open palm).
         return ShapeObservation(None, 0.0, 0, reason="no finger geometry")
 
     finger_scores = tuple(_finger_score(points, chain) for chain in FINGER_CHAINS)
@@ -166,8 +154,6 @@ def classify_shape(
     curled = sum(1 for score in finger_scores if score <= cfg.finger_curled_score)
     thumb_open = thumb >= cfg.thumb_open_score
 
-    # A fist is defined by the four fingers; the thumb only adds certainty
-    # (plenty of people rest it beside an otherwise closed hand).
     if curled >= 4:
         certainty = min(finger_scores) if finger_scores else 0.0
         confidence = min(1.0, 0.72 + 0.28 * (1.0 - max(certainty, 0.0)))
@@ -181,8 +167,6 @@ def classify_shape(
             reason="all fingers curled",
         )
 
-    # An open palm needs the four fingers extended; the thumb adds confidence
-    # because many players do not fully abduct it.
     if extended >= 4:
         certainty = sum(finger_scores) / len(finger_scores)
         confidence = 0.62 + 0.25 * max(0.0, certainty - 0.6) + (
@@ -196,7 +180,6 @@ def classify_shape(
             reason="four fingers extended",
         )
 
-    # Anything in between is deliberately PARTIAL: it can never release a shot.
     if extended >= 2 or (extended >= 1 and curled <= 2):
         spread = (extended + (1 if thumb_open else 0)) / 5.0
         return ShapeObservation(
@@ -239,9 +222,6 @@ def fuse_with_model(
     if shape.shape is None or shape.confidence < cfg.geometry_min_confidence:
         return model, score
 
-    # A PARTIAL hand must never become OPEN just because the model label is
-    # confident: that is precisely the accidental-release case this classifier
-    # exists to prevent.
     if shape.shape == PARTIAL_HAND and shape.confidence >= cfg.geometry_min_confidence:
         return PARTIAL_HAND, shape.confidence
 

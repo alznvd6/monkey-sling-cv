@@ -17,8 +17,6 @@ MODEL_LABEL = {OPEN: OPEN_PALM, FIST: CLOSED_FIST, PARTIAL: None}
 
 def palm_scale(span_px: float) -> float:
     """Expected median palm scale for a synthetic hand of `span_px`."""
-    # The synthetic palm puts landmarks 0, 5, 9, 13, 17 on one horizontal
-    # line, so the upper median chord is exactly half of the 5-17 span.
     return span_px / 2.0
 
 
@@ -51,7 +49,6 @@ def shift(span_px: float = 160.0, dx_px: float = 0.0, dy_px: float = 0.0):
     return hand(0.5 + dx_px / FRAME_W, 0.5 + dy_px / FRAME_H, span_px)
 
 
-# Landmark layout in palm units, +x = image right, -y = up, origin at the wrist.
 _PALM = {
     0: (0.0, 0.0),
     5: (-0.35, -1.00),
@@ -78,7 +75,6 @@ _FIST = {
     18: (0.62, -1.20), 19: (0.64, -1.05), 20: (0.75, -0.98),
 }
 
-# Index and middle extended, ring and pinky curled: a real PARTIAL hand.
 _PARTIAL = {
     **_FIST,
     6: _OPEN[6], 7: _OPEN[7], 8: _OPEN[8],

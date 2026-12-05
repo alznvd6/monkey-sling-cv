@@ -91,8 +91,6 @@ class VisionWorker(threading.Thread):
         )
         self._processor = GestureProcessor(config, self._profile)
         self._ready = threading.Event()
-        # Never name this `_stop`: Thread._stop() is private stdlib API that
-        # join() calls, and an Event instance shadows it with a TypeError.
         self._stop_event = threading.Event()
         self._reset = threading.Event()
         self._calibrate = threading.Event()
@@ -172,7 +170,7 @@ class VisionWorker(threading.Thread):
             self._loop(capture, recognizer)
         except (CameraUnavailableError, VisionUnavailableError) as exc:
             self.error = str(exc)
-        except Exception as exc:  # keep the service terminal error actionable
+        except Exception as exc:
             self.error = f"gesture vision failed: {exc}"
         finally:
             if recognizer is not None:
@@ -231,10 +229,6 @@ class VisionWorker(threading.Thread):
                     recognizer, rgb, timestamp, self.config
                 )
             except Exception as exc:
-                # Skip the frame without feeding a false "no hand" observation
-                # to the state machine: a missed release/cancel here would be
-                # less safe than one dropped frame. Sustained failure still
-                # stops the service with an actionable error.
                 recognition_failures += 1
                 if recognition_failures == 1:
                     LOGGER.warning("skipped a recognition frame: %s", exc)
@@ -276,8 +270,6 @@ class VisionWorker(threading.Thread):
             hub.publish(jpeg)
 
     def _publish(self, events: list[GestureEvent]) -> None:
-        # Persist a completed guided calibration before reporting its result so
-        # the next pull already uses the measured ranges.
         measured = self._processor.consume_calibration_result()
         if measured is not None:
             if save_profile(Path(self.config.calibration_path), measured):
@@ -293,8 +285,6 @@ class VisionWorker(threading.Thread):
                 )
             self._processor.set_profile(measured)
 
-        # Store state before events so a broadcaster that drains events first
-        # still reports the post-release/cancel phase in the same tick.
         self._snapshot_sink(self._processor.snapshot())
         for event in events:
             self._event_sink(event)
@@ -347,7 +337,6 @@ class GestureService:
         self._preview_server: PreviewServer | None = None
         self._preview_url: str | None = None
 
-    # ------------------------------------------------------------- worker sinks
     def _publish_snapshot(self, snapshot: GestureSnapshot) -> None:
         with self._snapshot_lock:
             self._latest_snapshot = snapshot
@@ -362,7 +351,6 @@ class GestureService:
         self._fatal_error = message
         self._stop.set()
 
-    # ---------------------------------------------------------------- lifecycle
     def request_stop(self) -> None:
         self._stop.set()
 
@@ -447,7 +435,6 @@ class GestureService:
                 self._stop_preview()
                 LOGGER.info("gesture service stopped")
 
-    # ------------------------------------------------------------------ clients
     async def _handle_connection(self, connection) -> None:
         origin = connection.request.headers.get("Origin")
         if origin is not None and origin not in self.config.allowed_origins:
@@ -492,7 +479,6 @@ class GestureService:
         finally:
             self._clients.pop(connection, None)
             if not self._clients:
-                # Never leave the camera process pulling after the game closes.
                 self._worker.request_reset()
             LOGGER.info("browser disconnected")
 
@@ -504,7 +490,6 @@ class GestureService:
 
     async def _broadcast_tick(self) -> None:
         if not self._clients:
-            # Do not burn sequence numbers with nobody listening.
             while not self._statuses.empty():
                 self._statuses.get_nowait()
             while not self._events.empty():
@@ -559,7 +544,6 @@ def _install_stop_handlers(service: GestureService) -> None:
         try:
             signal.signal(sig, lambda *_: service.request_stop())
         except (ValueError, OSError):
-            # Signal handlers can only be installed from the main thread.
             pass
 
 

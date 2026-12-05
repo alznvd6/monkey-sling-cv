@@ -14,8 +14,6 @@ class OneEuroTests(unittest.TestCase):
     def test_second_sample_is_smoothed_at_the_real_frame_interval(self) -> None:
         filt = OneEuroFilter(min_cutoff=1.0, beta=0.0, derivative_cutoff=1.0)
         filt(0.0, 100.0)
-        # A jump one frame after (re)initialisation must still be filtered; a
-        # zeroed clock would treat the gap as 100 s and pass 0.998 through.
         second = filt(1.0, 100.0 + 1 / 30)
         self.assertLess(second, 0.9)
         self.assertGreater(second, 0.0)

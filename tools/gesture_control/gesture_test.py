@@ -88,7 +88,6 @@ def draw_overlay(
     from config import HAND_CONNECTIONS
 
     height, width = frame.shape[:2]
-    # The whole frame is usable now; this border only marks the detection edge.
     margin = 4
     colour = PHASE_COLORS.get(snapshot.phase, (255, 255, 255))
     cv2.rectangle(

@@ -81,8 +81,6 @@ class PreviewHub:
         with self._condition:
             if self._version == version and not self._stopped:
                 self._condition.wait(timeout)
-            # Re-check after the wait: a stop can wake this thread, and the
-            # cached frame must not be re-sent after shutdown.
             if self._stopped:
                 return self._version, None
             return self._version, self._frame
@@ -97,8 +95,6 @@ class _PreviewHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
-        # The preview is a high-frequency local stream; default access logs
-        # would flood the terminal.
         return
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
@@ -229,11 +225,7 @@ def annotate_frame(frame, snapshot, processor, camera_label: str = "") -> None:
         anchor_px = (int(anchor[0] * width), int(anchor[1] * height))
         center_px = (int(center[0] * width), int(center[1] * height))
         cv2.circle(frame, anchor_px, 7, (255, 0, 255), 2, cv2.LINE_AA)
-        # Magenta: the actual pull, anchor -> hand.
         cv2.line(frame, anchor_px, center_px, (255, 0, 255), 2, cv2.LINE_AA)
-        # Green: the resulting aim. Both axes are inverse, so this arrow points
-        # opposite the pull (hand left/down => arrow right/up), which is what
-        # the Rapier projectile will do.
         arrow_dx = int(snapshot.steering_x * width * 0.18)
         arrow_dy = int(-snapshot.steering_y * height * 0.14)
         cv2.arrowedLine(
@@ -246,7 +238,6 @@ def annotate_frame(frame, snapshot, processor, camera_label: str = "") -> None:
             tipLength=0.28,
         )
 
-    # Bottom-left telemetry block.
     lines: list[str] = []
     gesture = {
         "Open_Palm": "OPEN",
@@ -341,7 +332,6 @@ def annotate_frame(frame, snapshot, processor, camera_label: str = "") -> None:
             cv2.LINE_AA,
         )
 
-    # Power meter, top-right.
     bar_w = int(width * 0.22)
     bar_h = int(10 * scale) + 4
     bx = width - bar_w - 16

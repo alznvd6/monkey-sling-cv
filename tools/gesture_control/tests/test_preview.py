@@ -15,7 +15,7 @@ from preview import (
     encode_jpeg,
 )
 
-try:  # OpenCV is optional for the pure unit tests.
+try:
     import cv2
     import numpy as np
 except ImportError:  # pragma: no cover - exercised only in slim environments
@@ -79,7 +79,6 @@ class ServerTests(unittest.TestCase):
             live = stream.getresponse()
             self.assertEqual(live.status, 200)
             self.assertIn("multipart/x-mixed-replace", live.getheader("Content-Type"))
-            # The header and body can arrive in separate socket reads.
             payload = b""
             deadline = time.monotonic() + 2.0
             while b"fake-jpeg" not in payload and time.monotonic() < deadline:
@@ -104,8 +103,6 @@ class ServerTests(unittest.TestCase):
             while b"fake-jpeg" not in payload and time.monotonic() < deadline:
                 payload += response.read1(4096)
             self.assertIn(b"fake-jpeg", payload)
-            # Stopping the hub must end the watcher's loop instead of letting it
-            # re-send the last frame forever; EOF proves the handler returned.
             server.stop()
             tail = response.read()
             self.assertNotIn(b"fake-jpeg", tail)

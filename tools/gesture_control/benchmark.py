@@ -35,7 +35,7 @@ from tests.helpers import FIST, real_hand  # noqa: E402
 
 
 def measure(label: str, action, frames: int) -> tuple[str, float, float, float]:
-    action()  # warm up imports / caches
+    action()
     samples: list[float] = []
     for _ in range(frames):
         started = time.perf_counter()

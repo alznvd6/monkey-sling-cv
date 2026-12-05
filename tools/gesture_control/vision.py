@@ -63,7 +63,7 @@ def build_recognizer(model_path: Path, config: GestureConfig):
     )
     try:
         return mp_vision.GestureRecognizer.create_from_options(options)
-    except Exception as exc:  # native runtime errors vary by platform
+    except Exception as exc:
         raise VisionUnavailableError(f"could not load gesture model: {exc}") from exc
 
 
@@ -83,8 +83,6 @@ def open_camera(config: GestureConfig):
             f"could not open camera index {config.camera_index}. "
             "Close other camera apps or choose another index."
         )
-    # Order matters on many drivers: pixel format and size first, then the
-    # frame rate, then a shallow buffer so the frame we read is the newest one.
     if config.camera_fourcc:
         fourcc = config.camera_fourcc
         if len(fourcc) == 4:
@@ -98,7 +96,6 @@ def open_camera(config: GestureConfig):
     try:
         capture.set(cv2.CAP_PROP_BUFFERSIZE, config.camera_buffer_size)
     except Exception:
-        # Not every backend exposes a buffer size; it is only an optimisation.
         pass
     return capture
 

@@ -40,8 +40,6 @@ class ProfileTests(unittest.TestCase):
         )
 
     def test_version_1_hand_width_profiles_are_rejected(self) -> None:
-        # v1 stored hand-width units whose defaults saturated the aim after a
-        # few percent of the frame; they must not be silently reused.
         self.assertIsNone(
             CalibrationProfile.from_dict(
                 {
@@ -110,8 +108,6 @@ class PersistenceTests(unittest.TestCase):
 
     def test_save_failure_is_reported_without_raising(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            # A directory cannot be replaced by a file; the helper must report
-            # failure instead of crashing the vision thread.
             path = Path(temp) / "occupied"
             path.mkdir()
             self.assertFalse(save_profile(path, CalibrationProfile.defaults()))
@@ -143,7 +139,7 @@ class SessionTests(unittest.TestCase):
 
     def test_valid_ranges_build_a_measured_profile(self) -> None:
         session = self._session()
-        session.step_index = 1  # DEPTH
+        session.step_index = 1
         session.depth_min_ratio = 0.65
         session.step_index = 2
         session.vertical_low = -0.25

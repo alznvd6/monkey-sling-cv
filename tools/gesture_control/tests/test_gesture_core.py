@@ -92,13 +92,11 @@ class ReleaseTests(unittest.TestCase):
     def test_release_needs_three_confirmed_open_frames(self) -> None:
         driver = self._charged_driver()
         self.assertEqual(driver.open_hand(210, count=2), [])
-        # The third consecutive open frame is the one that fires.
         events = driver.open_hand(210, count=1)
         self.assertEqual([event.event for event in events], ["RELEASE"])
 
     def test_partial_hand_never_releases_even_with_a_confident_open_label(self) -> None:
         driver = self._charged_driver()
-        # MediaPipe mistakes a half-open hand for Open_Palm; geometry says no.
         for _ in range(8):
             driver.pose(PARTIAL, label=OPEN_PALM, score=0.97)
         snapshot = driver.processor.snapshot()
@@ -129,7 +127,6 @@ class ReleaseTests(unittest.TestCase):
         driver.open_hand(210, count=3)
         self.assertEqual(driver.processor.snapshot().release_count, 1)
 
-        # Ride out the release display, then a fresh fist starts a new pull.
         driver.open_hand(210, count=32)
         self.assertEqual(driver.processor.snapshot().phase, IDLE)
         driver.grab()
@@ -159,8 +156,6 @@ class AimTests(unittest.TestCase):
         self.assertAlmostEqual(snapshot.steering_y, 0.0, places=6)
 
     def test_pulling_right_aims_left_and_pulling_left_aims_right(self) -> None:
-        # Inverse slingshot mapping: the aim opposes the hand pull. +steeringX
-        # is world +Z, the player's right, so a left pull must produce it.
         pulled_right = Driver(profile=SYMMETRIC)
         pulled_right.grab(0.5)
         pulled_right.push(180, cx=0.55, count=20)
@@ -174,11 +169,10 @@ class AimTests(unittest.TestCase):
     def test_full_lateral_range_is_usable_not_saturated_at_a_few_pixels(self) -> None:
         driver = Driver(profile=SYMMETRIC)
         driver.grab(0.5)
-        # 0.24 of the frame width is the calibrated full-range distance.
-        driver.push(180, cx=0.74, count=24)  # pull right
+        driver.push(180, cx=0.74, count=24)
         self.assertLess(driver.processor.snapshot().steering_x, -0.85)
 
-        driver.push(180, cx=0.26, count=24)  # pull left
+        driver.push(180, cx=0.26, count=24)
         self.assertGreater(driver.processor.snapshot().steering_x, 0.85)
 
     def test_small_lateral_motion_is_partial_not_instantly_maxed(self) -> None:
@@ -203,12 +197,11 @@ class AimTests(unittest.TestCase):
         self.assertLess(pulled_up.processor.snapshot().elevation, 0.3)
 
     def test_four_diagonals_invert_both_axes(self) -> None:
-        # (pull dx, pull dy, expected aim x sign, expected aim y sign)
         cases = [
-            (-0.18, 0.18, 1, 1),  # pull left+down  -> aim right+up
-            (0.18, 0.18, -1, 1),  # pull right+down -> aim left+up
-            (-0.18, -0.18, 1, -1),  # pull left+up   -> aim right+down
-            (0.18, -0.18, -1, -1),  # pull right+up  -> aim left+down
+            (-0.18, 0.18, 1, 1),
+            (0.18, 0.18, -1, 1),
+            (-0.18, -0.18, 1, -1),
+            (0.18, -0.18, -1, -1),
         ]
         for dx, dy, aim_x, aim_y in cases:
             with self.subTest(dx=dx, dy=dy):
@@ -243,7 +236,6 @@ class AimTests(unittest.TestCase):
         small = sd.processor.snapshot().steering_x
 
         self.assertAlmostEqual(large, small, delta=0.02)
-        # Same pull-right displacement at either resolution: aim left, full range.
         self.assertLess(large, -0.85)
 
     def test_wide_profile_reduces_sensitivity(self) -> None:
@@ -308,7 +300,6 @@ class PowerTests(unittest.TestCase):
         driver.push(120, cx=0.62, cy=0.4, count=24)
         snapshot = driver.processor.snapshot()
         self.assertGreater(snapshot.power, 0.9)
-        # Pulled right and up: aim left and down, with no axis cross-talk.
         self.assertLess(snapshot.steering_x, -0.1)
         self.assertLess(snapshot.steering_y, -0.1)
 
@@ -330,7 +321,6 @@ class PowerTests(unittest.TestCase):
     def test_release_event_carries_the_inverse_aim(self) -> None:
         driver = Driver(profile=SYMMETRIC)
         driver.grab(0.5, 0.5, 200)
-        # Pull left and down while pushing away for power.
         driver.push(120, cx=0.32, cy=0.68, count=24)
         events = driver.open_hand(210, count=3)
         self.assertEqual([event.event for event in events], ["RELEASE"])
@@ -370,7 +360,6 @@ class TrackLossTests(unittest.TestCase):
         snapshot = driver.processor.snapshot()
         self.assertEqual(snapshot.phase, PULLING)
         self.assertEqual(snapshot.cancel_count, 0)
-        # Pulled to the left edge: aim clamps at the far right, never cancels.
         self.assertGreater(snapshot.steering_x, 0.95)
 
     def test_hand_recovers_after_a_brief_occlusion(self) -> None:
@@ -396,7 +385,6 @@ class ResetAndCalibrationTests(unittest.TestCase):
         self.assertEqual(driver.processor.snapshot().phase, WAIT_FOR_OPEN_PALM)
         self.assertEqual(driver.processor.snapshot().cancel_count, 1)
 
-        # A fist can grab again immediately after a reset.
         driver.grab()
         self.assertEqual(driver.processor.snapshot().phase, PULLING)
 
@@ -454,7 +442,6 @@ class ResetAndCalibrationTests(unittest.TestCase):
         self.assertTrue(profile.measured)
         self.assertGreater(profile.depth_min_ratio, 0.45)
         self.assertLess(profile.depth_min_ratio, 0.75)
-        # Ranges are frame fractions, not hand widths.
         self.assertLess(profile.vertical_low, -0.05)
         self.assertGreater(profile.vertical_high, 0.05)
         self.assertLess(profile.lateral_left, -0.08)
@@ -506,7 +493,6 @@ class ResetAndCalibrationTests(unittest.TestCase):
 class LimitsTests(unittest.TestCase):
     def test_impossible_baseline_is_rejected_until_the_scale_is_sane(self) -> None:
         driver = driver_with(max_baseline_ratio=0.5)
-        # 0.93 * 900 px is far beyond 0.5 * 480 px.
         driver.pose(FIST, palm_px=900, count=8)
         snapshot = driver.processor.snapshot()
         self.assertEqual(snapshot.phase, WAIT_FOR_OPEN_PALM)

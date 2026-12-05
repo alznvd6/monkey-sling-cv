@@ -343,6 +343,8 @@ export class GameApp {
     return LEVELS.length;
   }
 
+  // ---- Level lifecycle -----------------------------------------------------
+
   private loadLevel(index: number): void {
     if (
       this.loading ||
@@ -614,6 +616,8 @@ export class GameApp {
     }
   };
 
+  // ---- Frame loop ----------------------------------------------------------
+
   private tick(delta: number, elapsed: number): void {
     this.physics?.step();
     this.sync?.sync();
@@ -630,6 +634,8 @@ export class GameApp {
     this.environment?.update(delta, elapsed);
     this.cameraController?.update(delta);
   }
+
+  // ---- Collisions ----------------------------------------------------------
 
   private handleCollision(colliderA: number, colliderB: number, started: boolean): void {
     const a = this.sync?.getByCollider(colliderA) ?? null;
@@ -652,6 +658,8 @@ export class GameApp {
       this.monkeyColliders.get(colliderB)?.markHit();
     }
   }
+
+  // ---- Dev helpers ---------------------------------------------------------
 
   spawnTestProjectile(): PhysicsEntity | null {
     const physics = this.physics;

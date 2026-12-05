@@ -60,7 +60,7 @@ class LandmarkLike(Protocol):
 class GestureEvent:
     """A discrete action for the browser. State frames are not events."""
 
-    event: str  # "RELEASE" or "CANCEL"
+    event: str
     power: float = 0.0
     steering_x: float = 0.0
     steering_y: float = 0.0
@@ -82,8 +82,6 @@ class GestureSnapshot:
     release_count: int
     cancel_count: int
     calibration_message: str
-    # Diagnostics for the panel, the preview overlay, and the debug view.
-    # Defaults keep older constructors (tests, tools) source-compatible.
     calibrating: bool = False
     calibration_step: str = ""
     depth_ratio: float = 1.0
@@ -219,7 +217,6 @@ class GestureProcessor:
             cfg.scale_min_cutoff, cfg.scale_beta, cfg.scale_derivative_cutoff
         )
 
-        # Raw axis readings for calibration and debug (not smoothed).
         self._raw_dy = 0.0
         self._raw_dx = 0.0
         self._raw_depth_ratio = 1.0
@@ -232,10 +229,9 @@ class GestureProcessor:
         self._calibration_requested = False
         self._pending_calibration: CalibrationProfile | None = None
 
-    # ---------------------------------------------------------------- commands
     def reset(self, now: float) -> list[GestureEvent]:
         """Recalibrate: cancel an active pull. A fist can grab again at once."""
-        del now  # Kept for API symmetry; timestamps are not stored here.
+        del now
         events: list[GestureEvent] = []
         was_calibrating = (
             self._calibration is not None or self._calibration_requested
@@ -276,7 +272,6 @@ class GestureProcessor:
         self._message = "Calibration: close a fist, then follow the prompts"
         return events
 
-    # ------------------------------------------------------------------- input
     def update(
         self,
         gesture: str | None,
@@ -316,8 +311,6 @@ class GestureProcessor:
         self._hand_present = True
         self._last_seen = now
 
-        # Fusion of landmark geometry with the model label. Geometry never
-        # treats a partial hand as open, so a half-open hand cannot throw.
         self._shape = classify_shape(
             landmarks, frame_width, frame_height, self.config
         )
@@ -347,8 +340,6 @@ class GestureProcessor:
                 if self._phase != PULLING:
                     return events
             elif valid_gesture == CLOSED_FIST:
-                # Only a closed fist keeps updating the aim: opening the hand
-                # collapses the palm scale and must not move the shot.
                 self._update_pull(smooth_x, smooth_y, smooth_scale)
             if self._phase == PULLING:
                 self._message = self._pull_message(gesture)
@@ -436,7 +427,6 @@ class GestureProcessor:
             interaction=interaction,
         )
 
-    # ----------------------------------------------------------- lab/debug views
     @property
     def anchor(self) -> tuple[float, float] | None:
         return self._anchor
@@ -464,7 +454,6 @@ class GestureProcessor:
             for item in self._history
         )
 
-    # ---------------------------------------------------------------- internals
     def _smooth(
         self, cx: float, cy: float, scale: float, now: float
     ) -> tuple[float, float, float]:
@@ -554,9 +543,6 @@ class GestureProcessor:
         ratio = smooth_scale / baseline
         self._raw_depth_ratio = ratio
 
-        # Depth -> power. Farther hand => smaller apparent palm => more shrink
-        # => more power. Calibrated so the full range is reachable by pushing
-        # the hand away, without saturating after a few centimetres.
         max_shrink = max(1.0 - self._profile.depth_min_ratio, 1e-3)
         deadzone = self.config.power_deadzone
         shrink = 1.0 - ratio
@@ -567,24 +553,14 @@ class GestureProcessor:
                 (shrink - deadzone) / max(max_shrink - deadzone, 1e-3), 0.0, 1.0
             )
         self._power = ema(self._power, power_raw, self.config.power_smoothing)
-        # Peak power and latest aim are deliberately independent: opening the
-        # hand to release collapses the scale, but the shot keeps the power
-        # reached with the fist and the most recent aim.
         self._peak_power = max(self._peak_power, self._power)
 
-        # Normalised frame-fraction displacement from the engage anchor.
-        # `dx` is pull-right positive and `dy_up` is pull-up positive in the
-        # mirrored image; the aim below is the inverse of both, so the pouch
-        # moves with the hand while the projectile leaves the opposite way.
         dx = center_x - self._anchor[0]
         dy_up = self._anchor[1] - center_y
         self._raw_dx = dx
         self._raw_dy = dy_up
 
         if self.config.enable_vertical_aim:
-            # Pull DOWN => higher elevation; pull UP => flatter shot. The
-            # calibrated spans are swapped accordingly: the down span (a
-            # negative vertical_low) drives the up-aim side of the arc.
             pull_down_span = max(-self._profile.vertical_low, 1e-3)
             pull_up_span = max(self._profile.vertical_high, 1e-3)
             steering_y_raw = _axis_magnitude(
@@ -598,13 +574,10 @@ class GestureProcessor:
             steering_y_raw = 0.0
             self._elevation = 0.5
 
-        # Pull LEFT => +yaw (world +Z, the player's right). The mirrored image
-        # already reconciles the camera, so inverting here is the only mirror:
-        # inverting again in the browser or the preview double-flips the aim.
         steering_x_raw = _axis_magnitude(
             -dx,
-            max(-self._profile.lateral_left, 1e-3),  # reach when pulling left
-            max(self._profile.lateral_right, 1e-3),  # reach when pulling right
+            max(-self._profile.lateral_left, 1e-3),
+            max(self._profile.lateral_right, 1e-3),
             self.config.yaw_deadzone,
         )
         self._lateral = steering_x_raw
@@ -671,8 +644,6 @@ class GestureProcessor:
             self._message = f"Released at power {self._peak_power:.2f}"
             self._clear_pull(keep_message=True)
             return
-        # A grab with little or no push is not a throw: return to ready without
-        # spending ammo and without a release event.
         self._message = "Push the fist AWAY before opening your hand"
         self._phase = IDLE
         self._clear_pull(keep_message=True)

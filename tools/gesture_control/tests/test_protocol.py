@@ -218,8 +218,6 @@ class InboundMessageTests(unittest.TestCase):
     def test_accepts_calibrate(self) -> None:
         raw = json.dumps({"version": 1, "type": "calibrate"})
         self.assertEqual(parse_client_message(raw, 4096), {"type": "calibrate"})
-        # Extra arguments are ignored, exactly like reset; the service never
-        # accepts paths or tuning from the page.
         raw = json.dumps({"version": 1, "type": "calibrate", "file": "x"})
         self.assertEqual(parse_client_message(raw, 4096), {"type": "calibrate"})
 
@@ -236,8 +234,6 @@ class InboundMessageTests(unittest.TestCase):
             {"version": 1, "type": "reset", "file": "C:/secret"},
         ):
             if payload.get("file"):
-                # Unknown fields must not turn reset into another command, but
-                # reset itself stays valid.
                 self.assertEqual(
                     parse_client_message(json.dumps(payload), 4096), {"type": "reset"}
                 )

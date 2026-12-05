@@ -70,15 +70,10 @@ class OneEuroFilter:
             self._value = value
             self._derivative = 0.0
             self._initialised = True
-            # Start the frame clock here. Leaving it at 0 would give the next
-            # sample a huge dt, which makes the cutoff useless and passes the
-            # second frame through unfiltered right after every re-acquisition.
             self._last_time = timestamp
             return value
 
         dt = max(timestamp - self._last_time, 0.0)
-        # The first update after construction has no usable dt; treat it as a
-        # single nominal 30 fps frame rather than snapping.
         if dt <= 0.0:
             dt = 1.0 / 30.0
 
