@@ -14,6 +14,10 @@ open the palm to fire. All camera processing stays on your machine.
 | --- | --- |
 | ![Monkey Sling isometric camera](docs/screenshots/isometric.png) | ![Monkey Sling POV camera](docs/screenshots/pov.png) |
 
+Hand gesture mode in POV, with the live camera preview:
+
+![Monkey Sling hand gesture control](docs/screenshots/hand-gesture.png)
+
 ## Quick start
 
 You only need one command from the repository root:
