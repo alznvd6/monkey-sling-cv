@@ -104,9 +104,7 @@ Documentation:
 - `docs/COMPUTER_VISION_DESIGN.md` — three-axis semantics, gesture geometry,
   One Euro smoothing, calibration, protocol v1, live preview, 3D mapping,
   safety
-- `COMPUTER_VISION_SETUP.md` — install, model, run, calibration, troubleshooting
-- `COMPUTER_VISION_DEBUGGING.md` — status meanings, diagnostics, invariants
-- `CV_INTEGRATION_REPORT.md` — evidence, limitations, acceptance status
+
 
 The pipeline is automated-tested (50 TypeScript, 100 Python, production build).
 A live human three-axis interaction and real-profile calibration are still
