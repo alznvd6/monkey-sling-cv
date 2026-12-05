@@ -147,7 +147,12 @@ npm run preview
 ```bash
 npm test                    # TypeScript unit tests
 npm run build               # type-check and production build
-npm run test:python         # Python gesture-service tests
+
+# Python gesture-service tests via the launcher's virtual environment
+# Windows PowerShell:
+tools\gesture_control\.venv\Scripts\python -m unittest discover -s tools/gesture_control/tests -t tools/gesture_control
+# macOS / Linux:
+tools/gesture_control/.venv/bin/python -m unittest discover -s tools/gesture_control/tests -t tools/gesture_control
 ```
 
 ## Project layout
