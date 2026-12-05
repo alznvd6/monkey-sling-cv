@@ -186,7 +186,6 @@ See `AGENTS.md` for coding conventions and `docs/` for design notes.
   One Euro smoothing, calibration, protocol v1, live preview, 3D mapping, safety
 - `COMPUTER_VISION_SETUP.md` — install, model, run, calibration, troubleshooting
 - `COMPUTER_VISION_DEBUGGING.md` — status meanings, diagnostics, invariants
-- `CV_INTEGRATION_REPORT.md` — evidence, limitations, acceptance status
 
 The pipeline is covered by automated tests (TypeScript and Python, plus the
 production build). A live human three-axis interaction and a real-profile
