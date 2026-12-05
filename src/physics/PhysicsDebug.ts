@@ -3,12 +3,6 @@ export interface PhysicsTestHandlers {
   reset(): void;
 }
 
-/**
- * Development-only keyboard harness. T fires a test projectile from the
- * slingshot pouch and R restores the fort and clears test shots. This is a
- * temporary verification tool, not the M3 input architecture; it is only
- * instantiated in dev builds and never adds HUD controls.
- */
 export class PhysicsTestLauncher {
   private readonly handlers: PhysicsTestHandlers;
   private attached = false;

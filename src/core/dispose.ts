@@ -14,7 +14,6 @@ function disposeMaterial(material: Material): void {
   material.dispose();
 }
 
-/** Releases every geometry and material reachable from a scene subtree. */
 export function disposeObject3D(root: Object3D): void {
   root.traverse((object) => {
     const disposable = object as DisposableObject;

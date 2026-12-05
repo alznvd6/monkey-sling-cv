@@ -44,7 +44,6 @@ interface CollisionRecord {
   started: boolean;
 }
 
-/** Owns the application lifecycle and coordinates the game systems. */
 export class GameApp {
   private readonly root: HTMLElement;
 
@@ -150,7 +149,6 @@ export class GameApp {
     const cameraSelector = new CameraSelector(
       ui,
       (mode) => {
-        // Never leave a draw hanging across a camera change.
         this.slingshot?.cancelAim();
         this.gestureAdapter?.cancelActive();
         this.gestureClient?.sendReset();
@@ -239,7 +237,6 @@ export class GameApp {
 
     let physics: PhysicsWorld;
     try {
-      // The world must exist before any physics-dependent entity is created.
       physics = await PhysicsWorld.create();
     } catch (error) {
       this.stop();
@@ -330,7 +327,6 @@ export class GameApp {
     this.started = false;
   }
 
-  /** Sum of the best score achieved on each completed level this session. */
   get sessionScore(): number {
     let total = 0;
     for (const score of this.bestScores.values()) {
@@ -343,12 +339,9 @@ export class GameApp {
     return this.currentLevelIndex;
   }
 
-  /** Number of levels defined in the catalogue. */
   get levelCount(): number {
     return LEVELS.length;
   }
-
-  // ---- Level lifecycle -------------------------------------------------
 
   private loadLevel(index: number): void {
     if (
@@ -428,8 +421,6 @@ export class GameApp {
     if (this.hud) {
       this.hud.setTargets(0, config.monkeys.length);
     }
-    // Monkeys stand on the fort but defend it: turn each one to face the
-    // incoming projectile (the slingshot) unless the level data overrides it.
     const slingshotPosition = level.slingshot.getWorldPosition(new THREE.Vector3());
     for (const placement of config.monkeys) {
       const feet = this.monkeyWorldFeet(level, placement.position);
@@ -623,8 +614,6 @@ export class GameApp {
     }
   };
 
-  // ---- Frame loop ------------------------------------------------------
-
   private tick(delta: number, elapsed: number): void {
     this.physics?.step();
     this.sync?.sync();
@@ -642,16 +631,12 @@ export class GameApp {
     this.cameraController?.update(delta);
   }
 
-  // ---- Collisions ------------------------------------------------------
-
   private handleCollision(colliderA: number, colliderB: number, started: boolean): void {
     const a = this.sync?.getByCollider(colliderA) ?? null;
     const b = this.sync?.getByCollider(colliderB) ?? null;
     const aLabel = a?.label ?? 'unknown';
     const bLabel = b?.label ?? 'unknown';
     if (import.meta.env.DEV) {
-      // Verification-only history; keeping it out of production avoids an
-      // object allocation for every contact and contact-end event.
       this.collisionLog.push({ a: aLabel, b: bLabel, started });
       if (this.collisionLog.length > 200) {
         this.collisionLog.splice(0, this.collisionLog.length - 200);
@@ -668,9 +653,6 @@ export class GameApp {
     }
   }
 
-  // ---- Dev helpers -----------------------------------------------------
-
-  /** Dev-only: fires a physics test shot from the pouch along +X. */
   spawnTestProjectile(): PhysicsEntity | null {
     const physics = this.physics;
     const sync = this.sync;
@@ -710,7 +692,6 @@ export class GameApp {
     this.sync.unregister(shot.entity);
   }
 
-  /** Dev/verification: applies a strong impulse to knock a monkey off. */
   knockMonkey(id: string): boolean {
     const monkey = this.findMonkey(id);
     if (!monkey) {
@@ -720,7 +701,6 @@ export class GameApp {
     return true;
   }
 
-  /** Dev/verification: teleports a monkey below its defeat line. */
   dropMonkey(id: string): boolean {
     const monkey = this.findMonkey(id);
     if (!monkey) {

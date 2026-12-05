@@ -2,10 +2,6 @@
 
 export type ResizeHandler = (width: number, height: number) => void;
 
-/**
- * Owns the WebGL renderer, its canvas, and viewport resize handling.
- * Rendering is presentation-only; no gameplay state lives here.
- */
 export class Renderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly domElement: HTMLCanvasElement;
@@ -38,7 +34,6 @@ export class Renderer {
     this.resize();
   }
 
-  /** Width-to-height ratio of the current viewport. */
   get aspect(): number {
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;

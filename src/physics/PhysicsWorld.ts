@@ -14,15 +14,9 @@ export interface CollisionEvent {
 
 export type CollisionListener = (event: CollisionEvent) => void;
 
-/** One shared WASM instantiation per page. */
 let rapierPromise: Promise<RapierModule> | null = null;
 
-/**
- * Loads the Rapier module exactly once. The bundler instantiates the WASM
- * module when the package is imported (top-level await), so the dynamic
- * import resolving is the initialisation barrier. The optional init() hook is
- * kept for compatibility with base64 builds that expose one.
- */
+/** Loading the module is the WASM initialisation barrier; only do it once. */
 export function loadRapier(): Promise<RapierModule> {
   rapierPromise ??= (async () => {
     const module = await import('@dimforge/rapier3d');
@@ -38,11 +32,6 @@ export function loadRapier(): Promise<RapierModule> {
 
 let activeWorld: PhysicsWorld | null = null;
 
-/**
- * Owns the Rapier world, its event queue, and the fixed-step advance. Exactly
- * one world may be alive at a time; GameApp creates and disposes it with the
- * application lifecycle.
- */
 export class PhysicsWorld {
   readonly rapier: RapierModule;
   readonly world: InstanceType<RapierModule['World']>;
@@ -82,7 +71,6 @@ export class PhysicsWorld {
     return this.world.colliders.len();
   }
 
-  /** Most recent collision events (capped ring), useful for debugging. */
   get recent(): readonly CollisionEvent[] {
     return this.recentEvents;
   }
@@ -92,7 +80,6 @@ export class PhysicsWorld {
     return () => this.listeners.delete(listener);
   }
 
-  /** Advances the simulation by exactly one fixed step. */
   step(): void {
     this.world.step(this.eventQueue);
     this.steps += 1;
@@ -116,7 +103,6 @@ export class PhysicsWorld {
     }
   }
 
-  /** Places the level ground collider so its top face sits on the plateau. */
   createGround(topY: number): { body: RigidBody; collider: Collider } {
     const { halfExtents } = PHYSICS_CONFIG.ground;
     const material = MATERIAL_PRESETS.ground;

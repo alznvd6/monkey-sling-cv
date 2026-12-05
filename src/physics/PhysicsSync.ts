@@ -8,13 +8,10 @@ export interface PhysicsEntityOptions {
   body: RigidBody;
   collider: Collider;
   object?: THREE.Object3D | null;
-  /** Dynamic bodies are moved by Rapier and pushed to the visual each frame. */
   dynamic: boolean;
   /**
-   * Detach the visual from its authored parent and re-parent it under the
-   * scene-level physics root while preserving its world transform. Rapier
-   * poses are world-space, so the visual's local pose then equals its world
-   * pose and no parent rotation can be applied twice.
+   * Re-parents the visual under the physics root. Rapier poses are world-space
+   * and the root is at identity, so local pose equals world pose here.
    */
   attachObject?: boolean;
 }
@@ -29,10 +26,6 @@ export interface PhysicsEntity {
   initialQuaternion: THREE.Quaternion | null;
 }
 
-/**
- * Maps Rapier bodies to Three.js visuals. The physics root is a scene child
- * at identity, so a synced object's local transform is its world transform.
- */
 export class PhysicsSync {
   readonly root = new THREE.Group();
 
@@ -90,12 +83,10 @@ export class PhysicsSync {
     return this.entities.size;
   }
 
-  /** Debug/testing view of every registered entity. */
   get all(): PhysicsEntity[] {
     return [...this.entities.values()];
   }
 
-  /** Copies every dynamic body pose into its visual object. */
   sync(): void {
     for (const entity of this.dynamicEntities) {
       const object = entity.object;
@@ -109,11 +100,6 @@ export class PhysicsSync {
     }
   }
 
-  /**
-   * True when every dynamic body is effectively at rest. Used to avoid
-   * declaring defeat while the final projectile or a collapsing structure can
-   * still be moving.
-   */
   isQuiet(linearThreshold = 0.35, angularThreshold = 0.9): boolean {
     for (const entity of this.dynamicEntities) {
       const body = entity.body;
@@ -132,7 +118,6 @@ export class PhysicsSync {
     return true;
   }
 
-  /** Returns every dynamic body to its registered pose and clears velocity. */
   reset(): void {
     const zero: Vector = { x: 0, y: 0, z: 0 };
     for (const entity of this.dynamicEntities) {
@@ -148,7 +133,6 @@ export class PhysicsSync {
     this.sync();
   }
 
-  /** Drops bookkeeping for an entity whose body is being removed. */
   unregister(entity: PhysicsEntity): void {
     this.entities.delete(entity.collider.handle);
     const index = this.dynamicEntities.indexOf(entity);
@@ -157,10 +141,6 @@ export class PhysicsSync {
     }
   }
 
-  /**
-   * Re-parents synced visuals under an owning object so a disposal pass over
-   * that object's subtree reaches (and frees) them.
-   */
   collectObjects(parent: THREE.Object3D): void {
     for (const entity of this.dynamicEntities) {
       if (entity.object && entity.object.parent === this.root) {

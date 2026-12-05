@@ -4,16 +4,10 @@ import { CAMERA_PRESETS, DEFAULT_CAMERA_MODE, ORBIT_SETTINGS } from './cameraPre
 import type { CameraMode, CameraPreset } from './cameraPresets';
 
 const TRANSITION_DURATION = 0.9;
-/** Aspect ratio the preset field-of-view values were authored against. */
 const FRAMING_ASPECT = 16 / 9;
 const MAX_ADAPTIVE_FOV = 74;
-/** Extra framing room beyond the exact level bounds. */
 const BOUNDS_MARGIN = 1.06;
 
-/**
- * Widens the vertical field of view on narrow viewports so a fixed composition
- * keeps the same horizontal coverage it has at 16:9.
- */
 function framingFov(preset: CameraPreset, aspect: number): number {
   if (!preset.adaptive || aspect >= FRAMING_ASPECT) {
     return preset.fov;
@@ -38,10 +32,6 @@ function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
-/**
- * Owns the perspective camera, preset transitions, and OrbitControls.
- * Changing views only moves the camera; it never touches world state.
- */
 export class CameraController {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
@@ -81,21 +71,15 @@ export class CameraController {
     return this.mode;
   }
 
-  /** True while a preset transition is animating the camera. */
   isTransitioning(): boolean {
     return this.transition !== null;
   }
 
-  /**
-   * Suppresses orbit input (used while the player is drawing the slingshot) so
-   * a drag aimed at the projectile never rotates the camera.
-   */
   lockInteraction(locked: boolean): void {
     this.interactionLocked = locked;
     this.controls.enabled = !locked && this.mode === 'orbit' && !this.transition;
   }
 
-  /** Re-frames fixed compositions when the viewport aspect ratio changes. */
   setAspect(aspect: number): void {
     if (!(aspect > 0) || aspect === this.aspect) {
       return;
@@ -117,10 +101,6 @@ export class CameraController {
     this.camera.updateProjectionMatrix();
   }
 
-  /**
-   * Fits the side, isometric, and orbit presets to a level's world bounds.
-   * POV is a fixed first-person composition and deliberately ignores bounds.
-   */
   setLevelBounds(bounds: THREE.Box3 | null): void {
     this.levelBounds = bounds ? bounds.clone() : null;
     const orbit = this.presetFor('orbit');
@@ -150,10 +130,6 @@ export class CameraController {
     };
   }
 
-  /**
-   * Jumps straight to a preset with no transition. Used when a new level loads
-   * so gameplay always begins from the default framing.
-   */
   resetTo(mode: CameraMode): void {
     this.transition = null;
     this.applyPreset(mode);
@@ -194,12 +170,6 @@ export class CameraController {
     this.controls.dispose();
   }
 
-  /**
-   * Applies level bounds to the presentation presets without changing any
-   * gameplay or physics state. Side framing pulls back far enough that the
-   * nearest depth plane still shows the whole horizontal span; isometric and
-   * orbit keep their authored angle and fit the whole bounds sphere.
-   */
   private presetFor(mode: CameraMode): CameraPreset {
     const base = CAMERA_PRESETS[mode];
     const bounds = this.levelBounds;
