@@ -90,6 +90,10 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             server_port=0,
             state_hz=50.0,
             allowed_origins=("http://127.0.0.1:5173",),
+            # Exercise the real preview lifecycle on an ephemeral port; no
+            # frames are encoded until a browser connects to the stream.
+            preview_enabled=True,
+            preview_port=0,
         )
         self.service = GestureService(config, worker=self.worker)
         self.task = asyncio.create_task(self.service.run())
@@ -115,6 +119,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(hello["version"], 1)
             self.assertEqual(hello["service"], "monkey-sling-gesture")
             self.assertNotIn("seq", hello)
+            self.assertIn("127.0.0.1", hello["previewUrl"])
+            self.assertTrue(hello["previewUrl"].endswith("/preview.mjpg"))
 
             first = await self.recv_type(socket, "state")
             second = await self.recv_type(socket, "state")
@@ -125,6 +131,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first["depthRatio"], 1.0)
             self.assertIn("fps", first)
             self.assertIn("processingMs", first)
+            self.assertEqual(first["interaction"], "IDLE")
+            self.assertAlmostEqual(first["handX"], 0.5)
             self.assertNotIn("landmarks", first)
             self.assertNotIn("frame", first)
 

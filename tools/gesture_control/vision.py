@@ -2,10 +2,17 @@
 
 MediaPipe is imported lazily so protocol/core tests never need OpenCV, a camera,
 or the native runtime.
+
+The camera is configured explicitly and the *achieved* values are read back:
+requesting 720p does not guarantee it, and many webcams silently fall back to
+640x480 or to ~10 fps unless a compressed pixel format is selected. Those
+achieved values are logged, reported in the hello frame, and shown in the
+preview so a resolution downgrade is visible instead of mysterious.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
@@ -18,6 +25,16 @@ class VisionUnavailableError(RuntimeError):
 
 class CameraUnavailableError(RuntimeError):
     """The webcam could not be opened or stopped delivering frames."""
+
+
+@dataclass(frozen=True)
+class CameraInfo:
+    requested_width: int
+    requested_height: int
+    requested_fps: int
+    width: int
+    height: int
+    fps: float
 
 
 def build_recognizer(model_path: Path, config: GestureConfig):
@@ -66,9 +83,45 @@ def open_camera(config: GestureConfig):
             f"could not open camera index {config.camera_index}. "
             "Close other camera apps or choose another index."
         )
+    # Order matters on many drivers: pixel format and size first, then the
+    # frame rate, then a shallow buffer so the frame we read is the newest one.
+    if config.camera_fourcc:
+        fourcc = config.camera_fourcc
+        if len(fourcc) == 4:
+            capture.set(
+                cv2.CAP_PROP_FOURCC,
+                cv2.VideoWriter_fourcc(*fourcc),
+            )
     capture.set(cv2.CAP_PROP_FRAME_WIDTH, config.frame_width)
     capture.set(cv2.CAP_PROP_FRAME_HEIGHT, config.frame_height)
+    capture.set(cv2.CAP_PROP_FPS, config.camera_fps)
+    try:
+        capture.set(cv2.CAP_PROP_BUFFERSIZE, config.camera_buffer_size)
+    except Exception:
+        # Not every backend exposes a buffer size; it is only an optimisation.
+        pass
     return capture
+
+
+def camera_info(capture, config: GestureConfig) -> CameraInfo:
+    """Read back the negotiated capture settings (never assume the request)."""
+    def read(prop, fallback: float) -> float:
+        try:
+            value = float(capture.get(prop))
+        except Exception:
+            return fallback
+        return value if value > 0 else fallback
+
+    import cv2
+
+    return CameraInfo(
+        requested_width=config.frame_width,
+        requested_height=config.frame_height,
+        requested_fps=config.camera_fps,
+        width=int(read(cv2.CAP_PROP_FRAME_WIDTH, config.frame_width)),
+        height=int(read(cv2.CAP_PROP_FRAME_HEIGHT, config.frame_height)),
+        fps=read(cv2.CAP_PROP_FPS, float(config.camera_fps)),
+    )
 
 
 def make_mp_image(rgb_frame):

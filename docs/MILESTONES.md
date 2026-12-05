@@ -260,6 +260,28 @@
 - Not performed: any live webcam/human three-axis run or real profile
   calibration. Recorded as partial, not claimed complete.
 
+## CV-3 - Full-range interaction, geometry classification, live preview (implemented; live human validation outstanding)
+- [x] Diagnose the restricted range: hand-width axis units, 15% centre gate, 3% bbox edge abort, 26% depth saturation
+- [x] Frame-normalised axis mapping over the whole usable frame, neutral at the engage point
+- [x] Closed fist engages anywhere; no ROI, no centre gate, no edge cancel
+- [x] Landmark-geometry OPEN/FIST/PARTIAL/UNKNOWN classifier fused with the MediaPipe label
+- [x] One Euro stabilisation plus frame-fraction deadzones; partial hands can never release
+- [x] Monotonic calibrated depth→power with a usable operating range
+- [x] Inverse lateral and vertical aim (pull left/down → aim right/up) and wider 0–32° / ±22° launch arc
+- [x] Live annotated camera preview (loopback MJPEG) in the Input panel
+- [x] 720p/MJPG camera request with read-back reporting
+- [x] 101 Python tests, 51 TypeScript tests, passing production build
+- [ ] Live human webcam run and real-profile calibration
+
+**Implemented**
+- `hand_shape.py`, `filtering.py`, `preview.py`; retuned `config.py`, `calibration.py`
+  (profile v2), `gesture_core.py`, `vision.py`, `protocol.py`, `gesture_service.py`.
+- Browser: `gestureProtocol.ts` (Partial_Hand, preview URL, tracking fields),
+  `GestureInputAdapter.ts` telemetry, `InputModePanel.ts` live preview + gesture
+  badge + coordinates, `CVAimConfig.ts` wider arc.
+- See `CV_INTEGRATION_REPORT.md` (CV-3 addendum) for root causes, changes,
+  tests, and the remaining hardware acceptance list.
+
 ## M6 - Visual Polish & Asset Production (next)
 - [ ] Final stylized models and materials
 - [ ] Effects, audio, animations, and HUD polish

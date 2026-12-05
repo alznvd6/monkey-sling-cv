@@ -64,20 +64,27 @@ python gesture_service.py
 npm run dev
 ```
 
-Open the game, choose **Hand Gesture** in the Input panel, show an open palm,
-close a fist, move the fist **away from the camera** to build power, raise or
-lower it for the arc, and move it sideways to aim (hand left aims right), then
-open the palm to fire. Use **Calibrate 3-axis** once per person/camera to set
-the comfortable depth, vertical, and lateral ranges. Tracking loss, frame-edge
-exit, camera/level/mode switches, blur, tab hide, and Recalibrate cancel a pull
-without spending ammo.
+Open the game, choose **Hand Gesture** in the Input panel, and close a fist
+**anywhere in the camera view** to grab the coconut. Move the fist **away from
+the camera** to build power, raise or lower it for the arc, and move it sideways
+to aim (pull left to aim right, pull right to aim left, pull down to aim up);
+open the palm to fire. Use
+**Calibrate 3-axis** once per person/camera to set the comfortable depth,
+vertical, and lateral ranges. Tracking loss, camera/level/mode switches, blur,
+tab hide, and Recalibrate cancel a pull without spending ammo.
+
+The panel also shows a **live camera preview** (`http://127.0.0.1:8766/preview.mjpg`,
+`--preview-port`, `0` disables it): the exact mirrored frame used for detection
+with landmarks, hand box, gesture, confidence, normalised coordinates, depth,
+aim, power, and interaction state drawn on it.
 
 Safety and privacy:
 
 - The service binds `127.0.0.1` only, checks browser origins, accepts only
   `reset` and `calibrate` commands, and caps message size.
-- Only derived numbers (phase, power, pitch/yaw inputs, calibration text) cross
-  the socket; camera frames never do.
+- Only derived numbers (phase, power, pitch/yaw inputs, coordinates, calibration
+  text) cross the control socket; camera frames never do. The preview is a
+  separate loopback MJPEG stream and is only encoded while a browser watches it.
 - A release is forwarded only while the browser owns an active pull; cancels
   and disconnects can never fire.
 - Guided calibration is stored locally in a gitignored, machine-specific file;
@@ -86,7 +93,7 @@ Safety and privacy:
 Tests:
 
 ```bash
-npm test                    # 46 TypeScript tests
+npm test                    # 50 TypeScript tests
 npm run build               # production build
 # with the Python venv active, from tools/gesture_control:
 python -m unittest discover -s tests -t .
@@ -94,13 +101,14 @@ python -m unittest discover -s tests -t .
 
 Documentation:
 
-- `docs/COMPUTER_VISION_DESIGN.md` — three-axis semantics, calibration,
-  protocol v1, 3D mapping, safety
+- `docs/COMPUTER_VISION_DESIGN.md` — three-axis semantics, gesture geometry,
+  One Euro smoothing, calibration, protocol v1, live preview, 3D mapping,
+  safety
 - `COMPUTER_VISION_SETUP.md` — install, model, run, calibration, troubleshooting
 - `COMPUTER_VISION_DEBUGGING.md` — status meanings, diagnostics, invariants
 - `CV_INTEGRATION_REPORT.md` — evidence, limitations, acceptance status
 
-The pipeline is automated-tested (46 TypeScript, 61 Python, production build).
+The pipeline is automated-tested (50 TypeScript, 100 Python, production build).
 A live human three-axis interaction and real-profile calibration are still
 outstanding in the integration report; this is status **PARTIALLY COMPLETE**
 and is not claimed as verified by automation.

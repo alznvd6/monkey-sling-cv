@@ -136,46 +136,59 @@ npm run dev
 
 Open the printed URL (default `http://127.0.0.1:5173/`). In the **Input**
 panel choose **Hand Gesture**. The connection dot should read `Connected` and
-`Camera 0 · live`.
+`Camera 0 1280×720 @30`.
 
 ## 7. Gesture sequence
 
-1. **Open palm** near the centre until the phase reads **Ready**.
-2. **Close a fist** to engage (phase **Pulling**). This captures the neutral
+1. **Close a fist anywhere in the camera view** to grab the coconut (phase
+   **Pulling**). An open palm first is optional; this captures the neutral
    anchor and the baseline palm size for the depth axis.
-3. **Move the fist away from the camera** to add power (the apparent palm
-   shrinks and the power meter fills). Reaching at least 20 % of the calibrated
-   range is required to launch.
-4. **Raise or lower the fist** to set the arc: low is near-horizontal, high is a
-   tall ballistic shot (0–30°).
-5. **Move the fist left/right** to aim. Because the preview is mirrored, hand
-   **left** aims **right** and hand **right** aims **left**; the anchor is
-   neutral.
-6. **Open the palm** to release. Exactly one shot is fired.
+2. **Move the fist away from the camera** to add power (the apparent palm
+   shrinks and the power meter fills). At least 20 % power is required to
+   launch.
+3. **Pull the fist down or up** to set the arc: pulling **down** gives a tall
+   ballistic shot, pulling **up** flattens it toward horizontal (0–32°).
+4. **Pull the fist left/right** to aim. The preview is mirrored and both axes
+   are inverse, so pulling **left** aims **right** and pulling **right** aims
+   **left**; the engage point is neutral and full travel is about a quarter of
+   the frame per side.
+5. **Open the palm fully** to release. Exactly one shot is fired. A half-open
+   hand (reported as **Partial**) never releases.
 
-### 7.1 Guided three-axis calibration
+### 7.1 Live camera preview
+
+The Input panel embeds a live MJPEG preview served by the gesture service on
+`http://127.0.0.1:8766/preview.mjpg` (`--preview-port`, `0` disables it). It
+shows the exact mirrored frame the recognizer processed plus landmarks, the hand
+box and grab anchor, gesture/confidence/fingers, normalised x/y, depth ratio,
+aim arrow, power, and interaction state. **Full size ↗** opens the annotated
+stream on its own. Frames are only encoded while the preview is open. If the
+panel says *No live preview*, restart `gesture_service.py` (an older service
+predates the preview).
+
+### 7.2 Guided three-axis calibration
 
 Calibration is recommended once per person and camera position:
 
 1. Select **Hand Gesture**, wait for **Connected**, then press
    **Calibrate 3-axis** (or press `C` in the lab).
-2. Show a stable centred open palm, then close a fist to start.
+2. Close a fist anywhere in view to start (an open palm is optional).
 3. Follow the prompts: **NEUTRAL** (hold a comfortable fist), **DEPTH** (move
    the fist away to maximum draw), **VERTICAL** (down low, then up high),
    **LATERAL** (left, then right).
 4. Completion emits a cancel — never a shot — saves the profile, and applies it
    immediately.
 
-The profile is dimensionless (ratios and hand-relative offsets), stored at
+The profile is dimensionless (ratios and normalised frame fractions), stored at
 `tools/gesture_control/calibration.json`, and gitignored. A failed axis falls
 back to its default without discarding the other axes. Opening the palm during
 calibration aborts it. **Recalibrate** only cancels the current pull and resets
 recognition; use **Calibrate 3-axis** to re-measure.
 
-Cancellation rules: hide the hand for > 0.2 s, move it into the outer 3 % of the
-frame (normal pulls only), switch camera/mode/level, blur the window, hide the
-tab, or press **Recalibrate** while pulling. A cancelled pull never fires and
-never spends ammo. After a cancel, show a stable open palm before trying again.
+Cancellation rules: hide the hand for > 0.35 s, switch camera/mode/level, blur
+the window, hide the tab, or press **Recalibrate** while pulling. Moving to the
+frame edge does **not** cancel: the aim clamps and keeps tracking. A cancelled
+pull never fires and never spends ammo. After a cancel, close a fist again.
 
 Pointer mode remains fully functional. The mode buttons switch both input and
 the WebSocket connection.
@@ -185,7 +198,7 @@ the WebSocket connection.
 Game and TypeScript CV tests:
 
 ```bash
-npm test          # 46 tests, 6 files (Vitest)
+npm test          # 50 tests, 6 files (Vitest)
 npm run build     # tsc + vite build; 95 modules, chunk-size advisory only
 ```
 
@@ -220,21 +233,25 @@ Keys: `Q`/`Esc` quit, `R` reset, `C` guided three-axis calibration, `H` help,
 | Panel shows **Protocol error** | Version/service mismatch or malformed frame. Toggle pointer→gesture to retry after fixing the service. |
 | Connection closes immediately (1008) | Browser origin not allowed; start Vite on a default port or set `MONKEY_SLING_CV_ORIGINS`. |
 | `address already in use` | Another service owns 8765; stop it or pass `--port` (and configure the browser URL accordingly). |
-| Phase stuck **Waiting** | No open palm detected: improve lighting, centre the hand, keep the palm face-on. |
-| Power rises when the hand comes closer | Direction is inverted. Power comes from moving the fist **away** from the camera; check the debug depth ratio (should fall below 1.0). |
-| Power barely rises at full draw | Run **Calibrate 3-axis** so `depth_min_ratio` matches your reach/camera; check the palm stays open until the fist closes. |
-| Pull always fails at release | Move the fist farther from the camera or calibrate; peak power must reach 0.20. |
-| Hand left aims left instead of right | The mirror sign is wrong for your setup. Expected: hand left → aim right. Do not mirror in both Python and the browser. |
-| High hand gives a flat shot | Check **VERTICAL** calibration and that `enable_vertical_aim` is true; low hand = flat, high hand = arc. |
-| **Calibrate 3-axis** does nothing | Select Hand Gesture and wait for Connected; show a stable open palm, then close a fist. Opening the palm aborts calibration. |
+| Phase stuck **Waiting**, no hand | No hand detected: improve lighting, move the hand fully into view; a fist engages directly, no centre gate. |
+| Hand detected but gesture **UNKNOWN** | Show the palm or fist face-on; extreme side angles hide the finger joints. Check the preview's fingers count. |
+| Power rises when the hand comes closer | Power comes from moving the fist **away** from the camera; check the debug depth ratio (it must fall below 1.0 as you push away). |
+| Power barely rises at full draw | Run **Calibrate 3-axis** so `depth_min_ratio` matches your reach/camera. Default full range is a 0.62 scale ratio (about 60 % farther). |
+| Pull always fails at release | Push the fist farther from the camera; peak power must reach 0.20 (0.48 m draw, above the game's 0.45 m minimum). |
+| Hand left aims left | The inverse sign is missing or flipped twice | Expected pull-left → aim-right (+steeringX). Check `hello` reports `mirrored: true`, then the Python sign conversion; the browser must not mirror again. |
+| Hand down still aims down | The vertical sign is direct instead of inverse | Expected pull-down → aim-up. Update to current code and confirm `enable_vertical_aim` is true. |
+| **Calibrate 3-axis** does nothing | Select Hand Gesture and wait for Connected; close a fist to start. Opening the palm aborts calibration. |
+| No camera preview in the panel | The preview needs service port 8766; check the log for `camera preview at ...` and open the URL in a browser tab. |
+| Preview is 640×480 instead of 720p | The webcam refused the mode; the service reports the negotiated size in `hello` and the log. Try `--camera 1` or close apps holding the device. |
 | Calibration reports defaults after saving | The profile failed validation or could not be written; check the service log and the calibration file path. |
-| Stale pull after switching modes/levels | Expected: draws are cancelled and the service resets. Show an open palm again. |
+| Stale pull after switching modes/levels | Expected: draws are cancelled and the service resets. Close a fist again. |
 | Windows Python 3.13/3.14 | MediaPipe wheels are unavailable; use `py -3.12`. |
 
 ## 10. Privacy
 
 No camera frame leaves the machine. The browser receives small JSON messages
-(phase, power, pitch/yaw inputs, calibration text) over loopback only. The model,
+(phase, power, pitch/yaw inputs, coordinates, calibration text) over loopback
+only, and the optional preview is a second loopback stream. The model,
 `.venv`, and personal calibration files
 (`tools/gesture_control/calibration.json`, `calibration.local.json`) are
 gitignored. Calibration data is machine/user specific and must never be

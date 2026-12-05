@@ -1,8 +1,9 @@
 # Computer Vision Input Design (CV Edition)
 
-Status: calibrated three-axis control implemented and automated-verified on
-Windows (2026-12-05). Live human three-axis acceptance and real-profile
-calibration are still outstanding; see `CV_INTEGRATION_REPORT.md`.
+Status: CV-3 full-range three-axis control and live camera preview implemented
+and automated-verified on Windows (2026-12-05). Live human acceptance and
+real-profile calibration are still outstanding; see
+`CV_INTEGRATION_REPORT.md`.
 
 This document describes how the Monkey Sling CV edition turns a webcam hand
 gesture into an exact 3D slingshot shot. It covers process boundaries, the
@@ -15,14 +16,16 @@ safety, diagnostics, and known limitations.
 Goals:
 
 - Three independent hand axes:
-  - **Depth → power**: an open palm arms the slingshot; a closed fist engages;
+  - **Depth → power**: a closed fist **anywhere in the frame** engages the ball;
     moving the fist **farther from the webcam** increases power. The calibrated
     maximum distance is 100 %.
-  - **Vertical height → pitch**: a low hand fires near-horizontal; a high hand
-    fires a high ballistic arc. The arc is rendered and simulated by Rapier.
-  - **Lateral position → yaw**: hand **left** aims **right**, hand **right**
-    aims **left**, centred is neutral. Because the preview image is mirrored,
-    the sign is inverted exactly once.
+  - **Vertical pull → pitch**: the aim is inverse to the pull. Pulling the fist
+    **down** raises the arc; pulling it **up** flattens it toward horizontal.
+    The arc is rendered and simulated by Rapier.
+  - **Lateral pull → yaw**: pulling **left** aims **right** and pulling
+    **right** aims **left**, centred is neutral — a real slingshot launches
+    opposite the pull. The image is mirrored exactly once, in `vision.py`; the
+    inverse sign must not be flipped again in the browser or the overlay.
 - Drive the existing `SlingshotController` with one shared launch path. There is
   no second physics or firing system.
 - Keep the game fully playable with pointer input; gesture control remains an
@@ -38,15 +41,17 @@ Non-goals:
 
 - Absolute metric depth, depth sensors, custom model training, multi-hand
   tracking, or skeletal animation.
-- Sending video over the WebSocket or rendering the camera feed in the game UI.
+- Sending video over the control WebSocket (the preview is a separate loopback
+  MJPEG endpoint; only derived numbers and landmarks stay local).
 - Network play, remote camera access, or exposing the service beyond loopback.
 - Replacing pointer input or changing level data, scoring, or physics tuning.
 
 ## 2. Runtime architecture
 
 ```text
-Webcam (640x480, mirrored)
+Webcam (1280x720 MJPG requested, achieved values read back, mirrored)
    │ frames
+   ├──────────────────────► Preview (MJPEG 127.0.0.1:8766, annotated)
    ▼
 VisionWorker  ──────────────  background thread, owns camera + MediaPipe
    │ gesture, score, landmarks
@@ -56,7 +61,7 @@ GestureProcessor  ─────────  pure state machine + calibrated 3
    ▼
 GestureService  ───────────  asyncio WebSocket server, protocol v1,
    │                         calibration persistence
-   │ JSON @ 20 Hz + events
+   │ JSON @ 30 Hz + events
    ▼  ws://127.0.0.1:8765
 GestureInputClient  ───────  handshake, validation, sequence, reconnect
    │ typed messages
@@ -127,12 +132,12 @@ A personal profile stores dimensionless ranges, not pixels or metres:
 
 ```json
 {
-  "version": 1,
-  "depth_min_ratio": 0.74,
-  "vertical_low": -0.35,
-  "vertical_high": 0.65,
-  "lateral_left": -0.55,
-  "lateral_right": 0.55,
+  "version": 2,
+  "depth_min_ratio": 0.62,
+  "vertical_low": -0.20,
+  "vertical_high": 0.22,
+  "lateral_left": -0.26,
+  "lateral_right": 0.26,
   "measured": true,
   "saved_at": "..."
 }
@@ -142,7 +147,8 @@ Workflow (one PULLING phase, no shots):
 
 1. Press **Calibrate 3-axis** in the panel (or `C` in the lab). Any active pull
    is cancelled.
-2. Show a stable open palm, then close a fist. Calibration begins at engage.
+2. Close a fist anywhere (an open palm is optional). Calibration begins at
+   engage.
 3. `NEUTRAL` (1.2 s): hold a comfortable neutral fist.
 4. `DEPTH` (3 s): move the fist away from the camera to maximum comfortable
    draw.
@@ -157,8 +163,8 @@ Rules:
   failed axis does not discard the others.
 - Opening the hand for several confirmation frames aborts calibration with a
   `CANCEL`; `reset` also cancels it.
-- The normal safe-area abort is suspended during calibration because the steps
-  deliberately ask for extreme positions.
+- Calibration drives the same mapping, so the captured ranges are exactly the
+  travel the player can use during play.
 - The profile is written atomically (temporary file + `os.replace`) to
   `tools/gesture_control/calibration.json`. That path is gitignored, together
   with `calibration.local.json`; personal calibration data must never be
@@ -166,17 +172,22 @@ Rules:
 - A missing or corrupt profile silently loads defaults and the service reports
   it.
 
-Defaults are deliberately conservative: depth ratio 0.74, vertical
-−0.35..0.65, lateral ±0.55.
+Profile v2 stores every axis in **normalised frame fractions** (depth ratio
+0.62, vertical −0.20..+0.22, lateral ±0.26). Version-1 profiles used hand-width
+units and are rejected: their ranges saturated the aim after roughly 8 % of the
+frame, which is the defect this version replaces.
 
 ## 6. Python modules
 
 | File | Responsibility |
 |---|---|
 | `config.py` | Frozen `GestureConfig`, landmark/chord constants, axis tuning (`CV_CONTROL_CONFIG`), origins, model/calibration paths. |
-| `gesture_core.py` | Pure state machine, robust scale, calibrated axis math, snapshots/events, performance recording. No camera or I/O. |
+| `gesture_core.py` | Pure state machine, frame-fraction axis math, One Euro smoothing, snapshots/events, performance recording. No camera or I/O. |
+| `hand_shape.py` | Landmark-geometry OPEN/FIST/PARTIAL/UNKNOWN classifier and fusion with the model label. |
+| `filtering.py` | One Euro filter and EMA helpers (pure maths). |
+| `preview.py` | Loopback MJPEG server plus the annotated camera overlay (landmarks, box, gesture, coords, depth, aim, power, state). |
 | `calibration.py` | Profile model/validation, atomic load/save, timed guided session, per-axis fallback. |
-| `vision.py` | Lazy MediaPipe/OpenCV adapter: recognizer, camera, mirroring, VIDEO timestamps, detection extraction. |
+| `vision.py` | Lazy MediaPipe/OpenCV adapter: recognizer, explicit 720p/MJPG camera setup with read-back, mirroring, VIDEO timestamps, detection extraction. |
 | `gesture_service.py` | `VisionWorker` thread + WebSocket server, profile load/save, calibrate/reset commands, timing, origin/client checks. |
 | `protocol.py` | Protocol v1 builders, sanitisation, inbound `reset`/`calibrate` parser. |
 | `gesture_test.py` | Live diagnostic lab with the shared core; `C` calibrates, `--selftest` runs the suite. |
@@ -190,9 +201,9 @@ Defaults are deliberately conservative: depth ratio 0.74, vertical
 | `src/input/GestureInputClient.ts` | One WebSocket: handshake, sequence, timeout, reconnect, reset/calibrate. |
 | `src/input/GestureInputAdapter.ts` | begin/update/release/cancel gating and telemetry. |
 | `src/input/gestureMapping.ts` | Power/pitch/yaw → exact 3D direction, speed, velocity, pouch offset. |
-| `src/gameplay/CVAimConfig.ts` | Pitch 0–30°, yaw ±18° limits shared by mapping and UI. |
+| `src/gameplay/CVAimConfig.ts` | Pitch 0–32°, yaw ±22° limits shared by mapping and UI. |
 | `src/input/InputModeManager.ts` | Observable `pointer`/`gesture` mode. |
-| `src/ui/InputModePanel.ts` | Mode, connection, telemetry, power/pitch/yaw, calibration, debug. |
+| `src/ui/InputModePanel.ts` | Mode, connection, live MJPEG preview, gesture/state badge, coordinates/depth, power/pitch/yaw, calibration, debug. |
 | `src/gameplay/SlingshotController.ts` | External-input API; gesture launch uses the explicit aim velocity. |
 | `src/gameplay/TrajectoryPreview.ts` | Existing 3D sampler: same start, velocity, gravity, and dt. |
 | `src/app/GameApp.ts` | Wiring, calibration command, lifecycle cancellation. |
@@ -200,21 +211,23 @@ Defaults are deliberately conservative: depth ratio 0.74, vertical
 ## 8. Recognition and gesture state machine
 
 - Frames are mirrored once, then used consistently for preview and math.
-- Only `Open_Palm` and `Closed_Fist` advance the machine; other classes are
-  ignored.
-- A stable gesture requires 4 of the last 5 matching frames.
+- The MediaPipe label is fused with a landmark classifier (`hand_shape.py`, see
+  §8a). Only `Open_Palm` and `Closed_Fist` advance the machine; `Partial_Hand`
+  is reported to the UI but is inert.
+- A stable gesture requires 5 of the last 7 matching frames.
 - **Palm centre** uses `(0, 5, 9, 13, 17)` only, so finger extension does not
   move the aim.
-- Tracking loss for 0.20 s, entering the outer 3 % border (normal pulls only),
-  or a reset cancels the pull.
+- A closed fist engages **anywhere in the frame**; there is no centred/ROI gate
+  and no safe-area abort. Tracking loss for 0.35 s, or a reset, cancels the
+  pull. Moving to the very edge clamps the aim and keeps tracking.
 - Aim and power are updated only while the fist is held. Opening the hand for
   release freezes the most recent aim and peak power.
 
 | State | Meaning | Exit |
 |---|---|---|
-| `WAIT_FOR_OPEN_PALM` | Startup/recovery; a fist cannot start | Stable centred open palm → `IDLE` |
+| `WAIT_FOR_OPEN_PALM` | Startup/recovery label only | Stable open palm → `IDLE`; stable fist → `PULLING` |
 | `IDLE` | Ready, power 0 | Stable closed fist → `PULLING` (captures anchor + baseline) |
-| `PULLING` | Fist held; calibrated axes update | 3 open-palm frames → release check; loss/edge/reset → cancel |
+| `PULLING` | Fist held; calibrated axes update | 3 open-palm frames → release check; loss/reset → cancel |
 | `RELEASE` | 1 s display of the emitted values | → `IDLE` |
 
 Release rules:
@@ -225,41 +238,66 @@ Release rules:
 - Only a valid release can become a shot. `CANCEL` is never converted to
   `RELEASE` by the processor, adapter, controller, or service.
 
+## 8a. Gesture classification
+
+`classify_shape` computes, per finger, `straightness = |tip − mcp| /
+(|mcp − pip| + |pip − dip| + |dip − tip|)` and the PIP angle, blended
+70/30 into a 0..1 score. Fingers ≥ 0.62 are extended, ≤ 0.38 curled. The thumb
+adds a straightness/abduction term. Four extended fingers → `Open_Palm`; four
+curled → `Closed_Fist`; anything between → `Partial_Hand`; unusable geometry →
+`UNKNOWN`. The classifier is scale-, translation- and mirror-invariant.
+
+Fusion rules:
+
+- confident geometry is primary; a missing/low-score model label still works;
+- `Partial_Hand` is **sticky** and can never be promoted to open by a
+  confident model label (the accidental-release case);
+- a very confident model label vetoes only a *moderate* geometry reading
+  (hands aimed at the lens);
+- collapsed/degenerate landmarks return `UNKNOWN` rather than inventing a
+  gesture.
+
 ## 9. Axis math
 
-With `baseline` captured at engage, `ratio = smoothed_scale / baseline`, and
-`e` = elevation:
+Everything below is a **normalised frame fraction**; nothing depends on pixel
+resolution or apparent hand size.
 
 ```text
-max_shrink   = 1 - profile.depth_min_ratio
-power_shrink = clamp(1 - ratio, 0, 1)
-power_raw    = clamp((power_shrink - power_deadzone) /
-                     (max_shrink - power_deadzone), 0, 1)
-power        = EMA(power_raw, power_smoothing)
+max_shrink    = 1 - profile.depth_min_ratio
+power_shrink  = clamp(1 - ratio, 0, 1)          # ratio = scale / engage scale
+power_raw     = clamp((power_shrink - power_deadzone) /
+                      (max_shrink - power_deadzone), 0, 1)
+power         = EMA(power_raw, power_smoothing)
 
-dx =  (center_x - anchor_x) * frame_width  / baseline   # + = player right
-dy =  (anchor_y - center_y) * frame_height / baseline   # + = up
+dx     = center_x - anchor_x   # + = hand pulled to the player's right
+dy_up  = anchor_y - center_y   # + = hand pulled up
 
-elevation = clamp((dy - vertical_low) /
-                  (vertical_high - vertical_low), 0, 1)  # after deadzone
-steeringY = 2 * elevation - 1
+# Inverse slingshot mapping: the aim is the negation of the pull.
+# vertical: pull down raises the arc, pull up flattens it; the anchor is
+# the middle of the launch arc.
+pull_down_t = clamp((-dy_up - dz) / (-vertical_low - dz), 0, 1)
+pull_up_t   = clamp(( dy_up - dz) / ( vertical_high - dz), 0, 1)
+steeringY   = +pull_down_t  or  -pull_up_t
+elevation   = 0.5 + 0.5 * steeringY
 
-steeringX = +|dx| / |lateral_left|   when dx < 0          # hand left
-steeringX = -|dx| / lateral_right    when dx > 0          # hand right
+# lateral: pull left aims right (+Z), pull right aims left
+steeringX = -sign(dx) * clamp((|dx| - dz) /
+                  (lateral_left_or_right - dz), 0, 1)
 ```
 
-`steeringX/Y` are EMA-smoothed after deadzones. Tuning: power deadzone 0.04,
-power smoothing 0.25; pitch deadzone 0.05, smoothing 0.20; yaw deadzone 0.08,
-smoothing 0.20. The neutral positions are defined by the calibrated profile,
-not hardcoded pixel offsets.
+Tuning: axis deadzone 0.02 of the frame (~13 px at 640, ~26 px at 1280 — a
+real hold-still gate at any resolution), steering EMA 0.35, power EMA 0.45.
+Palm centre and palm scale are filtered with a One Euro filter
+(`min_cutoff 2.5/1.0`, `beta 0.02/0.10`), which removes jitter when the hand is
+still and lag when it moves. Filters reset on reacquisition.
 
 ## 10. Mapping to the slingshot
 
 `mapGestureToAim(power, steeringX, steeringY)` is pure and clamped:
 
 ```text
-pitchDeg = 0 + (steeringY + 1) / 2 * 30
-yawDeg   = steeringX * 18
+pitchDeg = 0 + (steeringY + 1) / 2 * 32
+yawDeg   = steeringX * 22
 direction = (cos(pitch)cos(yaw), sin(pitch), cos(pitch)sin(yaw))
 speed     = 10 + power * 30                             # m/s
 velocity  = direction * speed
@@ -268,8 +306,12 @@ offset    = -direction * back                           # visual pouch
 ```
 
 - World forward is +X, up is +Y, shooter right is +Z.
-- `steeringX = +1` yaws toward +Z. Because the Python sign conversion happens
-  once, hand-left produces a right-aimed shot with no double mirroring.
+- Both aim axes are **inverse** to the pull: pulling left/down produces
+  `steeringX/steeringY` positive, which yaws toward +Z (the player's right, as
+  seen from behind the slingshot in POV) and raises the pitch. The Python sign
+  conversion happens once; the browser and overlay must not mirror again.
+  The isometric preset looks at the lane from the far corner, so +Z appears
+  screen-left there — that presentation quirk is not the gameplay direction.
 - The pouch/bands are offset **opposite** the launch direction, so the visual
   draw agrees with the actual shot even at high pitch or yaw.
 - On release the controller uses `gestureAim.velocity` directly, not a
@@ -307,23 +349,30 @@ Consequences:
 
 Transport: one WebSocket at `ws://127.0.0.1:8765`, JSON text, compression
 disabled, one browser client. The server sends `hello` on accept and `state` at
-20 Hz; `release`/`cancel`/`status` precede the next state frame. `seq` starts at
+30 Hz; `release`/`cancel`/`status` precede the next state frame. `seq` starts at
 1 per session.
 
 ### Server → browser
 
 | Type | Fields |
 |---|---|
-| `hello` | `version`, `type`, `service`, `cameraIndex`, `mirrored` |
-| `state` | `seq`, `phase`, `handPresent`, `gesture`, `confidence`, `power`, `steeringX`, `steeringY`, `calibrated`, `baselineSpan`, `centered`, `calibrationMessage` |
+| `hello` | `version`, `type`, `service`, `cameraIndex`, `mirrored`, `previewUrl`, `cameraWidth`, `cameraHeight`, `cameraFps` |
+| `state` | `seq`, `phase`, `handPresent`, `gesture` (`Open_Palm`/`Closed_Fist`/`Partial_Hand`/null), `confidence`, `power`, `steeringX`, `steeringY`, `calibrated`, `baselineSpan`, `centered`, `calibrationMessage`, `interaction` (`IDLE`/`GRABBED`/`READY_TO_RELEASE`) |
 | `release` | `seq`, `power`, `steeringX`, `steeringY` |
 | `cancel` | `seq`, `reason` |
 | `status` | `seq`, `level` (`info`/`error`), `message` |
 
 Optional `state` diagnostics (older servers may omit them): `calibrating`,
 `calibrationStep`, `depthRatio`, `elevation`, `lateral`, `fps`,
-`processingMs`. The browser validates optional values when present and applies
-defaults otherwise.
+`processingMs`, `handX`, `handY`, `fingerExtended`, `shapeConfidence`. The
+browser validates optional values when present and applies defaults otherwise.
+`previewUrl` must be a loopback `http(s)` URL or null; anything else is a
+protocol error, so a spoofed service cannot make the panel load a remote image.
+
+No camera frames cross this socket. The preview is a separate
+`multipart/x-mixed-replace` MJPEG stream on `http://127.0.0.1:8766/preview.mjpg`
+(`--preview-port`, `0` disables it), so the control path stays numeric and
+cheap.
 
 ### Browser → server
 
@@ -375,8 +424,14 @@ no auth token because the service is a local, loopback-only developer tool.
 - **Mouse / Touch** and **Hand Gesture** mode buttons with `aria-pressed`.
 - Connection dot/label (Off, Connecting…, Connected, Not running, connection
   error, protocol error), upgraded to `Camera N · live` after hello.
-- Phase, hand/confidence, power meter, lateral Centre/Left/Right bar, pitch
-  meter, and the server calibration prompt.
+- A **live camera preview** (the exact mirrored frame the recognizer used,
+  with landmarks, hand box, gesture, confidence, normalised x/y, depth, aim
+  arrow, power bar, and interaction state drawn by Python). It shows a clear
+  placeholder when the camera is unavailable, the hand is absent, or the
+  service is older than the preview protocol.
+- Phase, hand/gesture/confidence/fingers, tracking x/y/depth, power meter,
+  lateral Centre/Left/Right bar, pitch meter, and the server calibration
+  prompt.
 - Calibration step and progress while calibrating.
 - **Calibrate 3-axis** and **Recalibrate** buttons, enabled only in gesture
   mode (Calibrate while connected).
@@ -390,12 +445,16 @@ the same values, plus pitch/yaw in degrees and the active calibration step;
 ## 15. Performance
 
 - Camera and MediaPipe run on one worker thread; the asyncio server serialises
-  snapshots at 20 Hz. No image data crosses the protocol.
+  snapshots at 30 Hz. No image data crosses the control protocol.
+- Preview frames are annotated and JPEG-encoded **only while a browser is
+  watching the MJPEG stream**, at `preview_fps` (15) and `preview_max_width`
+  (720), so an unused preview costs one boolean check per frame.
 - The service measures recognition-loop FPS and processing milliseconds and
   exposes them as optional state fields for diagnosis; no artificial latency is
   introduced by the browser.
-- The browser parses at most 20 frames/s and only performs DOM text/style
-  writes; it does no per-frame image work.
+- The browser parses at most 30 control frames/s and only performs DOM
+  text/style writes; it does no per-frame image work. The preview is decoded by
+  the browser's native image pipeline, not JavaScript.
 - The worker closes the camera/recognizer on stop and bounds read failures.
 - Gesture state never feeds the fixed-step physics update; it only moves the
   same pouch offset and launch velocity pointer input uses.
@@ -406,13 +465,16 @@ the same values, plus pitch/yaw in degrees and the active calibration step;
 
 Automated evidence (2026-12-05):
 
-- Python: 61 `unittest` tests pass, including axis independence, guided
-  calibration completion/fallback, profile validation/atomic persistence,
-  protocol fields, service commands, and safety.
-- TypeScript: 46 Vitest tests pass, including `mapGestureToAim` direction
-  signs, speed/aim independence, clamping, protocol optional fields,
-  reset/calibrate gating, adapter telemetry, and end-to-end
-  release/cancel/suppression.
+- Python: `unittest` tests pass, including frame-fraction mapping, full-range
+  travel, inverse lateral/vertical signs in all four diagonals, monotonic
+  depth→power, gesture
+  geometry and fusion, One Euro filtering, MJPEG preview, guided calibration
+  completion/fallback, profile v2 validation/atomic persistence, protocol
+  fields, service commands, and safety.
+- TypeScript: 51 Vitest tests pass, including `mapGestureToAim` direction
+  signs, speed/aim independence, clamping, protocol optional fields and
+  loopback-preview validation, reset/calibrate gating, adapter telemetry, and
+  end-to-end release/cancel/suppression.
 - `npm run build` passes (tsc + Vite, 95 modules; chunk-size advisory only).
 - No webcam exists in this automated environment, so no human three-axis
   interaction or real-profile calibration was performed. That acceptance is
@@ -421,7 +483,11 @@ Automated evidence (2026-12-05):
 Known limitations:
 
 - Relative palm-size depth is sensitive to hand orientation, lighting, camera
-  distance, and hand shape. Calibrate per user and camera position.
+  distance, and hand shape. Calibrate per user and camera position. It is a
+  monotonic proxy for distance, not a metric measurement: forearm rotation can
+  change the apparent palm scale without moving closer or farther.
+- The preview adds a second loopback port (8766). If it is busy the service
+  continues without a preview and logs the reason.
 - Rapid in/out motion is smoothed; power follows with a short lag by design.
 - Guided calibration assumes a cooperative user holding the fist through each
   timed step; there is no automatic quality score beyond range validation.

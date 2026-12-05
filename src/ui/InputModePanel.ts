@@ -31,7 +31,19 @@ const CONNECTION_LABELS: Record<GestureConnectionStatus, string> = {
   'protocol-error': 'Protocol error',
 };
 
-/** Compact CV controls + telemetry, styled to match the existing HUD. */
+const GESTURE_LABELS: Record<string, string> = {
+  Open_Palm: 'OPEN',
+  Closed_Fist: 'FIST',
+  Partial_Hand: 'PARTIAL',
+};
+
+/**
+ * Compact CV controls, live camera preview, and telemetry.
+ *
+ * The preview is the service's MJPEG stream, so what the player sees is the
+ * exact mirrored frame the recognizer processed, with its landmarks and
+ * telemetry drawn on by the Python side.
+ */
 export class InputModePanel {
   private readonly root: HTMLElement;
   private readonly onModeChange: (mode: InputMode) => void;
@@ -43,6 +55,7 @@ export class InputModePanel {
   private readonly connection: HTMLElement;
   private readonly phase: HTMLElement;
   private readonly hand: HTMLElement;
+  private readonly position: HTMLElement;
   private readonly calibrationRow: HTMLElement;
   private readonly calibrationValue: HTMLElement;
   private readonly powerFill: HTMLElement;
@@ -56,9 +69,15 @@ export class InputModePanel {
   private readonly calibrate: HTMLButtonElement;
   private readonly debug: HTMLElement;
   private readonly error: HTMLElement;
+  private readonly preview: HTMLElement;
+  private readonly previewImg: HTMLImageElement;
+  private readonly previewEmpty: HTMLElement;
+  private readonly previewBadge: HTMLElement;
+  private readonly previewOpen: HTMLAnchorElement;
 
   private mode: InputMode = 'pointer';
   private connectionStatus: GestureConnectionStatus = 'idle';
+  private previewUrl: string | null = null;
 
   constructor(container: HTMLElement, options: InputModePanelOptions) {
     this.onModeChange = options.onModeChange;
@@ -82,10 +101,21 @@ export class InputModePanel {
           Hand Gesture
         </button>
       </div>
+      <figure class="cv-panel__preview" data-cv-preview hidden>
+        <img class="cv-panel__preview-img" data-cv-preview-img alt="Live camera preview with detected hand landmarks" />
+        <figcaption class="cv-panel__preview-empty" data-cv-preview-empty>
+          Start the gesture service to see the camera.
+        </figcaption>
+        <span class="cv-panel__preview-badge" data-cv-preview-badge>NO HAND</span>
+        <a class="cv-panel__preview-open" data-cv-preview-open href="#" target="_blank" rel="noreferrer" hidden>
+          Full size ↗
+        </a>
+      </figure>
       <p class="cv-panel__status" data-cv-status>Mouse / touch is active.</p>
       <dl class="cv-panel__telemetry" data-cv-telemetry>
         <div><dt>Phase</dt><dd data-cv-phase>—</dd></div>
         <div><dt>Hand</dt><dd data-cv-hand>—</dd></div>
+        <div><dt>Track</dt><dd data-cv-position>—</dd></div>
         <div data-cv-calibration-row hidden>
           <dt>Calibration</dt><dd data-cv-calibration>—</dd>
         </div>
@@ -109,7 +139,7 @@ export class InputModePanel {
         <span class="cv-panel__aim-label" data-cv-aim-label>Centre</span>
       </div>
       <p class="cv-panel__hint" data-cv-hint>
-        Show an open palm near the centre, then close a fist to pull.
+        Close a fist anywhere in view to grab the coconut.
       </p>
       <div class="cv-panel__buttons">
         <button type="button" class="cv-panel__recalibrate" data-cv-recalibrate disabled>
@@ -128,6 +158,7 @@ export class InputModePanel {
     const connection = this.root.querySelector<HTMLElement>('[data-cv-connection]');
     const phase = this.root.querySelector<HTMLElement>('[data-cv-phase]');
     const hand = this.root.querySelector<HTMLElement>('[data-cv-hand]');
+    const position = this.root.querySelector<HTMLElement>('[data-cv-position]');
     const calibrationRow =
       this.root.querySelector<HTMLElement>('[data-cv-calibration-row]');
     const calibrationValue =
@@ -144,11 +175,21 @@ export class InputModePanel {
     const calibrate = this.root.querySelector<HTMLButtonElement>('[data-cv-calibrate]');
     const debug = this.root.querySelector<HTMLElement>('[data-cv-debug]');
     const error = this.root.querySelector<HTMLElement>('[data-cv-error]');
+    const preview = this.root.querySelector<HTMLElement>('[data-cv-preview]');
+    const previewImg =
+      this.root.querySelector<HTMLImageElement>('[data-cv-preview-img]');
+    const previewEmpty =
+      this.root.querySelector<HTMLElement>('[data-cv-preview-empty]');
+    const previewBadge =
+      this.root.querySelector<HTMLElement>('[data-cv-preview-badge]');
+    const previewOpen =
+      this.root.querySelector<HTMLAnchorElement>('[data-cv-preview-open]');
     if (
       !statusText ||
       !connection ||
       !phase ||
       !hand ||
+      !position ||
       !calibrationRow ||
       !calibrationValue ||
       !powerFill ||
@@ -161,7 +202,12 @@ export class InputModePanel {
       !recalibrate ||
       !calibrate ||
       !debug ||
-      !error
+      !error ||
+      !preview ||
+      !previewImg ||
+      !previewEmpty ||
+      !previewBadge ||
+      !previewOpen
     ) {
       throw new Error('Input mode panel elements were not created.');
     }
@@ -169,6 +215,7 @@ export class InputModePanel {
     this.connection = connection;
     this.phase = phase;
     this.hand = hand;
+    this.position = position;
     this.calibrationRow = calibrationRow;
     this.calibrationValue = calibrationValue;
     this.powerFill = powerFill;
@@ -182,7 +229,13 @@ export class InputModePanel {
     this.calibrate = calibrate;
     this.debug = debug;
     this.error = error;
+    this.preview = preview;
+    this.previewImg = previewImg;
+    this.previewEmpty = previewEmpty;
+    this.previewBadge = previewBadge;
+    this.previewOpen = previewOpen;
 
+    this.previewImg.addEventListener('error', this.handlePreviewError);
     this.root
       .querySelectorAll<HTMLButtonElement>('[data-input-mode]')
       .forEach((button) => {
@@ -206,6 +259,7 @@ export class InputModePanel {
     this.recalibrate.disabled = mode !== 'gesture' || this.connectionStatus !== 'connected';
     this.debug.hidden = mode !== 'gesture' || !this.debugEnabled;
     this.updateButtons();
+    this.syncPreview();
     if (mode === 'pointer') {
       this.statusText.textContent = 'Mouse / touch is active.';
       this.hint.textContent = 'Drag the loaded coconut with the pointer.';
@@ -215,7 +269,8 @@ export class InputModePanel {
     this.statusText.textContent = this.connectionStatus === 'connected'
       ? 'Hand gesture control is active.'
       : 'Start the Python service to enable hand control.';
-    this.hint.textContent = 'Show an open palm near the centre, then close a fist to pull.';
+    this.hint.textContent =
+      'Close a fist anywhere in view to grab; push away for power; open to throw.';
   }
 
   setConnection(status: GestureConnectionStatus): void {
@@ -224,6 +279,7 @@ export class InputModePanel {
     this.connection.textContent = CONNECTION_LABELS[status];
     this.connection.dataset.state = status;
     this.updateButtons();
+    this.syncPreview();
     if (this.mode !== 'gesture') {
       return;
     }
@@ -240,7 +296,13 @@ export class InputModePanel {
   }
 
   setHello(hello: GestureHelloMessage): void {
-    this.connection.textContent = `Camera ${hello.cameraIndex} · live`;
+    const resolution = hello.cameraWidth && hello.cameraHeight
+      ? ` ${hello.cameraWidth}×${hello.cameraHeight}`
+      : '';
+    const fps = hello.cameraFps ? ` @${Math.round(hello.cameraFps)}` : '';
+    this.connection.textContent = `Camera ${hello.cameraIndex}${resolution}${fps}`;
+    this.previewUrl = hello.previewUrl ?? null;
+    this.syncPreview();
   }
 
   setTelemetry(telemetry: GestureAdapterTelemetry): void {
@@ -252,9 +314,29 @@ export class InputModePanel {
           ? 'Released'
           : 'Waiting';
     this.phase.textContent = telemetry.suppressed ? `${phase} (paused)` : phase;
+
+    const gestureLabel = telemetry.handPresent
+      ? (GESTURE_LABELS[telemetry.gesture ?? ''] ?? 'UNKNOWN')
+      : 'NO HAND';
     this.hand.textContent = telemetry.handPresent
-      ? `${telemetry.gesture ?? 'Hand'} · ${Math.round(telemetry.confidence * 100)}%`
+      ? `${gestureLabel} · ${Math.round(telemetry.confidence * 100)}% · ${telemetry.fingerExtended}/4`
       : 'No hand';
+    this.position.textContent = telemetry.handPresent
+      ? `${telemetry.handX.toFixed(2)}, ${telemetry.handY.toFixed(2)} · d ${telemetry.depthRatio.toFixed(2)}`
+      : '—';
+
+    const interaction = telemetry.interaction;
+    const stateLabel = interaction === 'READY_TO_RELEASE'
+      ? 'READY TO RELEASE'
+      : interaction === 'GRABBED'
+        ? 'GRABBED'
+        : telemetry.phase === 'RELEASE'
+          ? 'RELEASED'
+          : 'IDLE';
+    this.previewBadge.textContent = `${gestureLabel} · ${stateLabel}`;
+    this.previewBadge.dataset.interaction = interaction;
+    // The streamed overlay already reports a missing hand; keep the video
+    // itself unobstructed so the player can see why detection failed.
 
     const power = Math.min(1, Math.max(0, telemetry.power));
     this.powerFill.style.transform = `scaleX(${power})`;
@@ -296,9 +378,10 @@ export class InputModePanel {
         ? '—'
         : `${telemetry.baselineSpan.toFixed(1)}px`;
       this.debug.textContent = [
+        `phase ${telemetry.phase} interaction ${telemetry.interaction}`,
+        `hand x ${telemetry.handX.toFixed(3)} y ${telemetry.handY.toFixed(3)} fingers ${telemetry.fingerExtended}`,
         `depthRatio ${telemetry.depthRatio.toFixed(3)}`,
-        `elevation ${telemetry.elevation.toFixed(3)}`,
-        `lateral ${telemetry.lateral.toFixed(3)}`,
+        `elevation ${telemetry.elevation.toFixed(3)} lateral ${telemetry.lateral.toFixed(3)}`,
         `power ${telemetry.power.toFixed(3)} yaw ${telemetry.steeringX.toFixed(3)} pitch ${telemetry.steeringY.toFixed(3)}`,
         `baseline ${baseline} confidence ${telemetry.confidence.toFixed(2)}`,
         `fps ${telemetry.fps.toFixed(1)} processing ${telemetry.processingMs.toFixed(1)}ms`,
@@ -337,6 +420,8 @@ export class InputModePanel {
 
   dispose(): void {
     this.root.removeEventListener('click', this.handleClick);
+    this.previewImg.removeEventListener('error', this.handlePreviewError);
+    this.stopStream();
     this.root.remove();
     this.buttons.clear();
   }
@@ -346,6 +431,54 @@ export class InputModePanel {
     this.recalibrate.disabled = !enabled;
     this.calibrate.disabled = !enabled;
   }
+
+  private syncPreview(): void {
+    const visible = this.mode === 'gesture';
+    this.preview.hidden = !visible;
+    if (!visible) {
+      this.stopStream();
+      return;
+    }
+    if (this.connectionStatus !== 'connected') {
+      this.stopStream();
+      this.previewEmpty.hidden = false;
+      this.previewEmpty.textContent = 'Waiting for the gesture service…';
+      this.previewBadge.textContent = 'NO CAMERA';
+      return;
+    }
+    if (!this.previewUrl) {
+      this.stopStream();
+      this.previewEmpty.hidden = false;
+      this.previewEmpty.textContent =
+        'No live preview - restart gesture_service.py to enable it.';
+      this.previewBadge.textContent = 'NO CAMERA';
+      return;
+    }
+    this.previewEmpty.hidden = true;
+    this.previewOpen.hidden = false;
+    this.previewOpen.href = this.previewUrl;
+    if (this.previewImg.dataset.previewSrc !== this.previewUrl) {
+      this.previewImg.dataset.previewSrc = this.previewUrl;
+      this.previewImg.src = this.previewUrl;
+    }
+  }
+
+  private stopStream(): void {
+    this.previewOpen.hidden = true;
+    if (this.previewImg.hasAttribute('src')) {
+      this.previewImg.removeAttribute('src');
+      delete this.previewImg.dataset.previewSrc;
+    }
+  }
+
+  private readonly handlePreviewError = (): void => {
+    if (this.mode !== 'gesture') {
+      return;
+    }
+    this.previewEmpty.hidden = false;
+    this.previewEmpty.textContent = 'Camera preview unavailable.';
+    this.previewBadge.textContent = 'NO CAMERA';
+  };
 
   private readonly handleClick = (event: Event): void => {
     const target = event.target;

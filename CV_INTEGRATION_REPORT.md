@@ -5,7 +5,161 @@ Repository: `D:\Projects\monkey-sling-cv` (standalone CV edition)
 Original game: `D:\Projects\monkey-sling` (read-only during this work)
 Reference lab: `D:\gesture_test` (read-only source)
 
-## 0. CV-2 addendum — calibrated three-axis control (2026-12-05)
+## 0. CV-3 addendum — full-range interaction, geometry classification, live preview (2026-12-05)
+
+Status: **PARTIALLY COMPLETE**. Implemented and automated-verified: the
+retuned capture pipeline, landmark-geometry gesture classification, One Euro
+stabilisation, frame-normalised full-range mapping, calibrated depth→power,
+inverse lateral/vertical aim, live annotated camera preview, and the
+protocol/UI changes.
+A live human webcam run and a real calibration profile were **not** performed
+(this environment has no usable camera) and are not claimed as verified.
+
+### Root causes of the restricted movement range
+
+1. **Axis ranges were measured in hand widths.** `dx = Δx_px / palm_px`, and the
+   profile asked for only `±0.55` palm widths. With a ~100 px palm that is
+   ~55 px ≈ **8 % of a 640 px frame** of travel for the full ±18° yaw. Vertical
+   was `−0.35..0.65` palm ≈ 13 % of the frame height. The aim saturated after a
+   few centimetres of hand movement, so most of the camera frame did nothing.
+2. **A 15 % centre gate blocked engagement.** `WAIT_FOR_OPEN_PALM` required a
+   stable open palm inside the central 70 % of the frame before a fist could
+   ever start a pull, and a fist alone could never engage.
+3. **The 3 % edge abort used the whole hand bounding box.** A fist is about 1.5
+   palm widths wide, so entering the outer ~3 % border cancelled the pull
+   instead of clamping the aim. The usable area was smaller still.
+4. **Power saturated after ~15 cm.** `depth_min_ratio 0.74` means only a 26 %
+   palm-scale shrink was needed for 100 % power; there was no usable depth
+   travel and `min_shrink/max_shrink` were dead config.
+5. **Capture was 640×480 with no format/FPS request or read-back.** Many webcams
+   then deliver ~15–30 fps YUY2 at low resolution, which degrades landmarks near
+   the frame boundary and during fast motion. High confidences (0.6/0.6/0.6 plus
+   a 0.65 gesture-score filter) made the detector drop the hand at the edges.
+6. **Fixed-weight EMA (0.25) on the palm centre** added ~130 ms of lag with no
+   outlier rejection, so the aim felt both slow and jumpy.
+7. **Yaw was judged inverted by comparing it with the mirrored preview.** The
+   mirrored preview is not the gameplay frame: the isometric preset views the
+   lane from the far (+X,+Z) corner, so hand-left/aim-right *looked* mirrored
+   there even though it is the correct slingshot direction. POV — behind the
+   slingshot, looking down +X — confirms world +Z is the player's right. CV-2's
+   inverse sign was right; the "direct" change below was the regression, and
+   CV-3b restores inverse aiming on both axes.
+
+### Implemented
+
+- **Capture** (`vision.py`, `config.py`): request 1280×720, MJPG, 30 fps, buffer
+  size 1; read the negotiated width/height/FPS back and report them in `hello`
+  and the preview; moderate confidences 0.5/0.5/0.5 and gesture score 0.45.
+- **Gesture classification** (`hand_shape.py`): per-finger straightness + PIP
+  angle → OPEN / CLOSED / PARTIAL / UNKNOWN, thumb abduction, degenerate-
+  landmark guard, and fusion with the MediaPipe label. `Partial_Hand` is sticky
+  and can never be promoted to open by a confident model label.
+- **Stabilisation** (`filtering.py`): One Euro filter on palm centre and scale
+  (low jitter when still, low lag when moving), reset on reacquisition; steering
+  EMA 0.35 / power EMA 0.45; deadzones are frame fractions (0.02) with smooth
+  rescaling instead of a snap.
+- **Mapping** (`gesture_core.py`): all axes in normalised frame fractions from
+  the engage anchor. Full lateral range = ±0.26 frame width (≈ 60 % of the frame
+  for the full swing), vertical −0.20/+0.22 of the height with the anchor at the
+  middle of the arc, depth range `0.62` scale ratio (≈ 60 % further away).
+  Neutral is the engage point. Inverse signs on both axes: pull left → aim
+  right (+Z), pull right → aim left, pull down → aim up, pull up → flatten.
+- **Interaction**: a closed fist **anywhere** engages; no centre gate, no ROI,
+  no edge abort; edge travel clamps and keeps tracking; 0.35 s tracking-loss
+  cancel; release requires 3 confirmed open frames, peak power ≥ 0.20 (0.48 m
+  draw, above the browser's 0.45 m `minDraw`), and a 0.25 s post-release
+  cooldown. Partial/unknown/tracking loss can never release.
+- **Live preview** (`preview.py`, `InputModePanel`, `main.css`): loopback MJPEG
+  server on 8766 showing the exact mirrored frame with landmarks, hand box,
+  gesture/confidence/fingers, normalised x/y, depth, aim arrow, power bar, and
+  interaction state; the panel shows the gesture/state badge, coordinates, and
+  depth, with explicit "no camera" / "no hand" / "no service preview" states.
+  Frames are only encoded while a browser is watching.
+- **Launch arc**: pitch 0–32°, yaw ±22° (`CVAimConfig`), matched to the wider
+  input travel; the explicit gesture velocity path is unchanged.
+- **Shutdown bug fixed**: `VisionWorker._stop` shadowed
+  `threading.Thread._stop()`, so `join()` could raise
+  `TypeError: 'Event' object is not callable` at teardown. Renamed to
+  `_stop_event`; the end-to-end smoke run now stops cleanly.
+
+### Tests
+
+| Check | Result |
+|---|---|
+| Python `unittest` | 100/100 (was 61) |
+| TypeScript Vitest | 50/50 (was 46) |
+| `npm run build` | Pass (95 modules, chunk-size advisory only) |
+| Live webcam/human run | **Not performed** |
+
+New coverage: inverse lateral/vertical signs (including all four diagonals),
+full-range travel, resolution independence, monotonic depth→power and
+saturation point, fist-anywhere engage, edge travel without cancel, partial
+hand with a confident open label, geometry
+classification and fusion, One Euro behaviour, preview hub/server/overlay, and
+protocol loopback `previewUrl` validation.
+
+### Remaining acceptance (needs a camera and a person)
+
+1. Close a fist at each frame corner and confirm the ball engages in all four.
+2. Sweep the fist across the frame and confirm the yaw bar reaches both ends
+   without losing tracking, and that pulling left aims right (+Z).
+3. Push from the calibrated near point to the far point and confirm power rises
+   monotonically to 100 % without saturating halfway.
+4. Confirm a half-open hand never fires and that a fully open hand fires once.
+5. Run **Calibrate 3-axis** and confirm the saved profile is applied on restart.
+6. Measure camera/recognition FPS and end-to-end latency from the panel/lab.
+
+## CV-3b addendum — inverse aim on both axes (2026-12-05)
+
+Status: **IMPLEMENTED, AUTOMATED-VERIFIED; LIVE WEBCAM STILL NOT TESTED.**
+
+A follow-up audit of the actual world-space launch exposed a sign regression in
+CV-3. The vertical axis was direct (hand down → aim down, hand up → higher arc),
+which contradicts slingshot mechanics. The horizontal axis had been changed to
+"direct" by comparing against the isometric preview; that preview looks at the
+lane from the far corner, where world +Z (the player's right) projects to
+screen-left. From the POV camera behind the slingshot, the original CV-2 inverse
+sign is the physically correct one.
+
+Corrected behaviour, measured in world coordinates (forward +X, up +Y, player
+right +Z):
+
+| Pull (mirrored image) | Aim / initial projectile velocity |
+|---|---|
+| left | +Z (right), yaw positive |
+| right | -Z (left), yaw negative |
+| down | higher +Y elevation, pitch increases |
+| up | flatter, pitch decreases to the 0° floor |
+| left + down | +Z and higher +Y |
+| right + down | -Z and higher +Y |
+| left + up | +Z and lower +Y |
+| right + up | -Z and lower +Y |
+
+Implementation is one negation per axis in `GestureProcessor._update_pull`, using
+the same calibrated, asymmetric frame-fraction spans. `mapGestureToAim` is
+unchanged, so the pouch offset, trajectory preview, browser telemetry, and the
+Rapier launch remain one vector. The live overlay now prints the raw pull
+`dX/dY` plus the mapped aim and draws a green aim arrow opposite the magenta
+pull line.
+
+New automated tests:
+
+- Python: pull-right aims left / pull-left aims right; pull-down raises the arc /
+  pull-up lowers it; all four diagonal combinations; a release event carries the
+  inverse aim; frame-edge clamp stays inverse; calibration ranges still drive
+  the inverse mapping.
+- TypeScript: `mapGestureToAim` returns a world-space velocity opposite the pull
+  in all four diagonals, with the pouch offset opposite the shot.
+
+Checks: Python 101/101, TypeScript 51/51, `npm run build` pass (95 modules,
+chunk-size advisory only).
+
+Verified: mapping → `SlingshotController.updateGestureDraw` → `computeVelocity`
+→ `new DynamicProjectile` (`RigidBodyDesc.setLinvel`) copies the tested vector
+unchanged. Actual in-game trajectory with a real webcam was not observed in this
+automated environment and is recorded as outstanding.
+
+## CV-2b addendum — calibrated three-axis control (2026-12-05)
 
 Status: **PARTIALLY COMPLETE**. Calibrated depth→power, vertical→pitch,
 lateral→yaw, guided calibration with local persistence, exact 3D launch and
@@ -30,7 +184,8 @@ Implemented since CV-1:
   right +Z.
 - **Calibration sign convention** — mirrored image `+dx` is the player's right;
   the Python conversion runs once: hand **left** → `steeringX +1` → aim **right**
-  (+Z), hand **right** → aim left. Pitch: low hand = flat, high hand = arc.
+  (+Z), hand **right** → aim left. Pitch (after CV-3b): pull down = high arc,
+  pull up = flat.
 - **UI** — pitch meter, calibration step/prompt, **Calibrate 3-axis**, and a
   `?cvDebug=1` raw diagnostics block; the lab (`gesture_test.py`) gains `C`
   calibration, depth/pitch/yaw readouts, and local profile save.

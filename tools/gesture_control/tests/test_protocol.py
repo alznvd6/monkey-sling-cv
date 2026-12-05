@@ -4,7 +4,13 @@ import json
 import math
 import unittest
 
-from config import CLOSED_FIST, IDLE, PULLING, WAIT_FOR_OPEN_PALM
+from config import (
+    CLOSED_FIST,
+    IDLE,
+    PARTIAL_HAND,
+    PULLING,
+    WAIT_FOR_OPEN_PALM,
+)
 from gesture_core import GestureSnapshot
 from protocol import (
     PROTOCOL_VERSION,
@@ -55,7 +61,8 @@ class OutboundMessageTests(unittest.TestCase):
             "confidence", "power", "steeringX", "steeringY", "calibrated",
             "baselineSpan", "centered", "calibrationMessage",
             "calibrating", "calibrationStep", "depthRatio", "elevation",
-            "lateral", "fps", "processingMs",
+            "lateral", "fps", "processingMs", "handX", "handY",
+            "fingerExtended", "shapeConfidence", "interaction",
         }
         self.assertEqual(set(message), expected)
         self.assertEqual(message["type"], "state")
@@ -133,6 +140,50 @@ class OutboundMessageTests(unittest.TestCase):
         self.assertEqual(message["phase"], IDLE)
         self.assertFalse(message["calibrated"])
         self.assertIsNone(message["baselineSpan"])
+
+    def test_state_reports_tracking_and_interaction_details(self) -> None:
+        message = state_message(
+            4,
+            snapshot(hand_x=0.312, hand_y=0.844, finger_extended=2,
+                     shape_confidence=0.71, interaction="GRABBED",
+                     gesture=PARTIAL_HAND),
+        )
+        self.assertAlmostEqual(message["handX"], 0.312)
+        self.assertAlmostEqual(message["handY"], 0.844)
+        self.assertEqual(message["fingerExtended"], 2)
+        self.assertAlmostEqual(message["shapeConfidence"], 0.71)
+        self.assertEqual(message["interaction"], "GRABBED")
+        self.assertEqual(message["gesture"], PARTIAL_HAND)
+
+    def test_unknown_interaction_and_tracking_values_are_sanitized(self) -> None:
+        message = state_message(
+            5,
+            snapshot(interaction="dancing", hand_x=7.0, hand_y=-2.0,
+                     finger_extended=99, shape_confidence=float("nan")),
+        )
+        self.assertEqual(message["interaction"], "IDLE")
+        self.assertEqual(message["handX"], 1.0)
+        self.assertEqual(message["handY"], 0.0)
+        self.assertEqual(message["fingerExtended"], 5)
+        self.assertEqual(message["shapeConfidence"], 0.0)
+
+    def test_hello_reports_preview_and_negotiated_camera(self) -> None:
+        message = hello_message(
+            0,
+            preview_url="http://127.0.0.1:8766/preview.mjpg",
+            camera=type(
+                "Camera", (),
+                {"width": 1280, "height": 720, "fps": 29.97},
+            )(),
+        )
+        self.assertEqual(message["previewUrl"], "http://127.0.0.1:8766/preview.mjpg")
+        self.assertEqual(message["cameraWidth"], 1280)
+        self.assertEqual(message["cameraHeight"], 720)
+        self.assertAlmostEqual(message["cameraFps"], 30.0)
+
+        plain = hello_message(1)
+        self.assertIsNone(plain["previewUrl"])
+        self.assertNotIn("cameraWidth", plain)
 
     def test_release_and_cancel_messages(self) -> None:
         release = release_message(9, 0.87654, -0.33333, 0.0)

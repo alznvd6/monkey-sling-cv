@@ -88,7 +88,8 @@ def draw_overlay(
     from config import HAND_CONNECTIONS
 
     height, width = frame.shape[:2]
-    margin = int(processor.config.edge_margin_ratio * min(width, height))
+    # The whole frame is usable now; this border only marks the detection edge.
+    margin = 4
     colour = PHASE_COLORS.get(snapshot.phase, (255, 255, 255))
     cv2.rectangle(
         frame, (margin, margin), (width - margin, height - margin),
@@ -195,7 +196,7 @@ def draw_overlay(
     _text(frame, f"{power:.2f}", (bx + bar_w + 6, by + bar_h - 5), (255, 255, 255))
 
     hints = {
-        WAIT_FOR_OPEN_PALM: "Show an open palm near the centre",
+        WAIT_FOR_OPEN_PALM: "Close a fist anywhere in view to grab",
         IDLE: "Ready - close a fist to engage",
         PULLING: (
             "Move fist AWAY for power - raise for arc - sideways to aim"
@@ -220,11 +221,11 @@ def draw_overlay(
             "  H       : toggle help",
             "  D       : toggle numeric debug",
             "Sequence",
-            "  open palm -> fist -> move AWAY from camera",
-            "  -> raise/sideways to aim -> open palm = release",
+            "  fist (grab anywhere) -> move AWAY from camera",
+            "  -> pull down/left to aim -> open palm = release",
             "Power : farther fist -> smaller palm -> more power",
-            "Arc   : lower hand = flat, higher hand = high arc",
-            "Aim   : hand LEFT -> aim RIGHT, hand RIGHT -> aim LEFT",
+            "Arc   : pull DOWN = high arc, pull UP = flat (inverse)",
+            "Aim   : pull LEFT -> aim RIGHT, pull RIGHT -> aim LEFT",
         ):
             _text(frame, line, (width - 360, help_y), (230, 230, 230), 0.48)
             help_y += 18
@@ -344,7 +345,7 @@ def run_webcam(camera_index: int) -> int:
             if key in (ord("r"), ord("R")):
                 reset_events = processor.reset(time.monotonic())
                 _log_events(reset_events, time.monotonic())
-                flash = [ "RECALIBRATED - show a centred open palm", (0, 200, 255), now + 1.2]
+                flash = [ "RECALIBRATED - close a fist to grab", (0, 200, 255), now + 1.2]
             elif key in (ord("c"), ord("C")):
                 calibrate_events = processor.start_calibration(time.monotonic())
                 _log_events(calibrate_events, time.monotonic())

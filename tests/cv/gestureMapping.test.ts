@@ -81,6 +81,38 @@ describe('mapGestureToAim', () => {
     expect(deep.speed).toBeGreaterThan(shallow.speed);
   });
 
+  it('launches opposite the pull in all four diagonals (world velocity)', () => {
+    // Contract from the CV service: +steeringX means aim toward world +Z (the
+    // player's right) and +steeringY means a higher pitch. A left/down pull
+    // arrives as +/+, so the projectile must leave right and up.
+    const neutral = mapGestureToAim(0.7, 0, 0);
+    const downLeftPull = mapGestureToAim(0.7, 0.8, 0.9);
+    expect(downLeftPull.velocity.z).toBeGreaterThan(0);
+    expect(downLeftPull.velocity.y).toBeGreaterThan(neutral.velocity.y);
+
+    const downRightPull = mapGestureToAim(0.7, -0.8, 0.9);
+    expect(downRightPull.velocity.z).toBeLessThan(0);
+    expect(downRightPull.velocity.y).toBeGreaterThan(neutral.velocity.y);
+
+    // The arc floor is horizontal, so an upward pull flattens toward 0 deg
+    // instead of aiming below the horizon.
+    const upLeftPull = mapGestureToAim(0.7, 0.8, -0.9);
+    expect(upLeftPull.velocity.z).toBeGreaterThan(0);
+    expect(upLeftPull.velocity.y).toBeLessThan(neutral.velocity.y);
+    expect(upLeftPull.pitchDeg).toBeGreaterThanOrEqual(CV_AIM_TUNING.pitchMinDeg);
+
+    const upRightPull = mapGestureToAim(0.7, -0.8, -0.9);
+    expect(upRightPull.velocity.z).toBeLessThan(0);
+    expect(upRightPull.velocity.y).toBeLessThan(neutral.velocity.y);
+
+    // The visual draw always mirrors the launch, so bands and trajectory agree.
+    for (const aim of [downLeftPull, downRightPull, upLeftPull, upRightPull]) {
+      expect(aim.offset.x).toBeCloseTo(-aim.direction.x * aim.offset.back, 9);
+      expect(aim.offset.y).toBeCloseTo(-aim.direction.y * aim.offset.back, 9);
+      expect(aim.offset.z).toBeCloseTo(-aim.direction.z * aim.offset.back, 9);
+    }
+  });
+
   it('builds a unit direction whose velocity and pouch offset agree', () => {
     const aim = mapGestureToAim(0.63, -0.4, 0.25);
     const length = Math.hypot(

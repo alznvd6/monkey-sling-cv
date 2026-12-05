@@ -76,8 +76,9 @@ it to isolate recognition from the game:
   palm center; aim uses landmarks 0/5/9/13/17 only.
 - Aim is inverted → expected mapping is hand **left** → aim **right**
   (+steeringX). Do not mirror in both Python and the browser.
-- Arc seems inverted → low hand = flat, high hand = high arc; check VERTICAL
-  calibration and `enable_vertical_aim`.
+- Arc seems inverted → the mapping is inverse: pull **down** for a high arc,
+  pull **up** to flatten it; check VERTICAL calibration and
+  `enable_vertical_aim`.
 - Release jumps → verify the palm opens cleanly for 3 frames; the release
   remembers peak power and the latest pitch/yaw by design.
 
@@ -165,7 +166,7 @@ Automated coverage:
 | Phase `Pulling`, power stays 0 | Hand moving toward the camera or palm not shrinking | Move the fist **away**; watch `depthRatio` fall; run Calibrate 3-axis. |
 | Depth ratio changes but pitch/yaw twitch | Hand rotating/drifting near the anchor | Hold the fist steadier; raise pitch/yaw deadzones; recalibrate. |
 | Hand left aims left | Mirrored sign inverted | Expected hand-left → aim-right; check the Python sign conversion and that the browser does not mirror again. |
-| High hand gives a flat shot | Vertical range not calibrated or disabled | Run VERTICAL calibration; confirm `enable_vertical_aim`. |
+| Pulling up still raises the arc | Vertical sign direct or disabled | Expected pull-down → aim-up; check the Python sign conversion and `enable_vertical_aim`. |
 | Calibration never starts | Not in gesture mode/connected, or palm not stable | Connect, show a centred open palm, then close a fist; opening aborts. |
 | `Pull cancelled: tracking lost` right after fist | Hand unstable or outside edges | Steady the fist, move inward, raise edge margin in config. |
 | Release fires but no shot | Controller refuses (empty ammo, resolving/finished level, camera transition) | Check `levelState`/`debugInfo`; wait for reload/transition. |

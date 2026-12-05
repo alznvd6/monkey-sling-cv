@@ -112,6 +112,86 @@ describe('parseGestureMessage', () => {
     ).toThrow(/level/);
   });
 
+  it('accepts partial hands, tracking coordinates, and interaction state', () => {
+    const parsed = parseGestureMessage(
+      encode(
+        state(3, {
+          gesture: 'Partial_Hand',
+          handX: 0.31,
+          handY: 0.82,
+          fingerExtended: 2,
+          shapeConfidence: 0.7,
+          interaction: 'GRABBED',
+        }),
+      ),
+    );
+    expect(parsed).toMatchObject({
+      gesture: 'Partial_Hand',
+      handX: 0.31,
+      handY: 0.82,
+      fingerExtended: 2,
+      shapeConfidence: 0.7,
+      interaction: 'GRABBED',
+    });
+  });
+
+  it('defaults tracking fields for older servers and rejects bad values', () => {
+    expect(parseGestureMessage(encode(state(1)))).toMatchObject({
+      handX: 0.5,
+      handY: 0.5,
+      fingerExtended: 0,
+      shapeConfidence: 0,
+      interaction: 'IDLE',
+    });
+    expect(() =>
+      parseGestureMessage(encode(state(1, { handX: 1.4 }))),
+    ).toThrow(/handX/);
+    expect(() =>
+      parseGestureMessage(encode(state(1, { fingerExtended: 7 }))),
+    ).toThrow(/fingerExtended/);
+    expect(() =>
+      parseGestureMessage(
+        encode(state(1, { interaction: 'PARTY' as never })),
+      ),
+    ).toThrow(/interaction/);
+  });
+
+  it('only accepts loopback camera preview URLs', () => {
+    const withPreview = (previewUrl: unknown) =>
+      parseGestureMessage(
+        encode({ ...hello(), previewUrl }),
+      );
+    expect(
+      withPreview('http://127.0.0.1:8766/preview.mjpg'),
+    ).toMatchObject({ previewUrl: 'http://127.0.0.1:8766/preview.mjpg' });
+    expect(withPreview(null)).toMatchObject({ previewUrl: null });
+    expect(withPreview(undefined)).toMatchObject({ previewUrl: null });
+    for (const bad of [
+      'https://evil.example/preview.mjpg',
+      'http://192.168.1.4:8766/preview.mjpg',
+      'javascript:alert(1)',
+      '',
+    ]) {
+      expect(() => withPreview(bad)).toThrow(/previewUrl/);
+    }
+  });
+
+  it('reports negotiated camera settings when present', () => {
+    const parsed = parseGestureMessage(
+      encode({
+        ...hello(),
+        cameraWidth: 1280,
+        cameraHeight: 720,
+        cameraFps: 29.97,
+      }),
+    );
+    expect(parsed).toMatchObject({
+      cameraWidth: 1280,
+      cameraHeight: 720,
+      cameraFps: 29.97,
+    });
+  });
+
   it('parses optional diagnostics and defaults them for older servers', () => {
     expect(parseGestureMessage(encode(state(1)))).toMatchObject({
       calibrating: false,
