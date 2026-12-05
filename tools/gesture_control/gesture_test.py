@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Interactive MediaPipe lab for the Monkey Sling gesture control scheme.
 
-Interaction: open palm (arm) -> closed fist (pull) -> move the fist toward the
-camera (power) and sideways (aim) -> open palm (release). Opening the palm is
-the only gesture that launches; tracking loss, leaving the safe area, or a
-reset cancel the pull without spending a shot.
+Interaction: open palm (arm) -> closed fist (engage) -> move the fist AWAY
+from the camera (power), raise/lower it (arc) and slide it sideways (aim) ->
+open palm (release). Opening the palm is the only gesture that launches;
+tracking loss, leaving the safe area, or a reset cancel the pull without
+spending a shot.
 
 This lab mirrors exactly the state machine used by gesture_service.py, but it
 shows a local OpenCV window and does not open a WebSocket. The game itself must
@@ -12,7 +13,8 @@ never capture the webcam.
 
 Run:       python gesture_test.py [--camera 0]
 Self-test: python gesture_test.py --selftest   (no camera, no display needed)
-Keys:      Q/Esc quit, R recalibrate, H help, D debug.
+Keys:      Q/Esc quit, R recalibrate, C guided 3-axis calibration, H help,
+           D debug.
 """
 
 from __future__ import annotations
@@ -29,8 +31,10 @@ try:
 except ImportError:  # pragma: no cover - reported with an actionable message
     cv2 = None
 
+from calibration import load_profile, save_profile
 from config import (
     CLOSED_FIST,
+    CV_CONTROL_CONFIG,
     DEFAULT_MODEL_PATH,
     IDLE,
     OPEN_PALM,
@@ -144,21 +148,33 @@ def draw_overlay(
         baseline = snapshot.baseline_span
         _text(
             frame,
-            f"baseline: {baseline:6.1f}px" if baseline else "baseline: --",
+            f"palm base: {baseline:6.1f}px" if baseline else "palm base: --",
             (10, y), (220, 220, 120),
         )
         y += 19
         _text(
             frame,
-            f"power: {snapshot.power:.3f}   aim: ({snapshot.steering_x:+.3f}, "
-            f"{snapshot.steering_y:+.3f})",
+            f"power: {snapshot.power:.3f}  depth ratio: {snapshot.depth_ratio:.3f}"
+            f"  proc: {snapshot.processing_ms:.1f}ms",
             (10, y), (220, 220, 120),
         )
         y += 19
-        aim_label = "RIGHT" if snapshot.steering_x >= 0 else "LEFT"
+        pitch_max = CV_CONTROL_CONFIG["pitch"]["max_degrees"]
+        yaw_max = CV_CONTROL_CONFIG["yaw"]["max_degrees"]
+        side = "RIGHT" if snapshot.steering_x >= 0 else "LEFT"
         _text(
-            frame, f"aim: {aim_label}", (10, y),
+            frame,
+            f"pitch: {snapshot.elevation * pitch_max:4.1f}deg  "
+            f"yaw: {side} {abs(snapshot.steering_x) * yaw_max:4.1f}deg",
+            (10, y),
             (0, 255, 0) if snapshot.steering_x >= 0 else (0, 0, 255),
+        )
+        y += 19
+        _text(
+            frame,
+            f"elev: {snapshot.elevation:.2f}  lateral: {snapshot.lateral:+.2f}  "
+            f"step: {snapshot.calibration_step or '-'}",
+            (10, y), (220, 220, 120),
         )
 
     bar_w, bar_h = 200, 18
@@ -181,13 +197,16 @@ def draw_overlay(
     hints = {
         WAIT_FOR_OPEN_PALM: "Show an open palm near the centre",
         IDLE: "Ready - close a fist to engage",
-        PULLING: "Pull fist back for power - sideways to aim - open palm to launch",
+        PULLING: (
+            "Move fist AWAY for power - raise for arc - sideways to aim"
+            " - open palm to launch"
+        ),
         RELEASE: "RELEASED",
     }
     _text(frame, hints.get(snapshot.phase, ""), (10, height - 62), colour, 0.55)
     _text(frame, snapshot.calibration_message, (10, height - 40), (230, 230, 230), 0.5)
     _text(
-        frame, "Q/Esc quit | R recalibrate | H help | D debug",
+        frame, "Q/Esc quit | R recalibrate | C calibrate | H help | D debug",
         (10, height - 14), (180, 180, 180), 0.48,
     )
 
@@ -196,16 +215,18 @@ def draw_overlay(
         for line in (
             "Controls",
             "  Q / Esc : quit",
-            "  R       : recalibrate (cancel current pull)",
+            "  R       : reset (cancel current pull)",
+            "  C       : guided three-axis calibration",
             "  H       : toggle help",
             "  D       : toggle numeric debug",
             "Sequence",
-            "  open palm -> fist -> pull toward camera",
-            "  -> slide sideways -> open palm = release",
-            "Power : palm-span shrink (baseline is captured at fist close)",
-            "Aim   : neutral at anchor; +right / -left",
+            "  open palm -> fist -> move AWAY from camera",
+            "  -> raise/sideways to aim -> open palm = release",
+            "Power : farther fist -> smaller palm -> more power",
+            "Arc   : lower hand = flat, higher hand = high arc",
+            "Aim   : hand LEFT -> aim RIGHT, hand RIGHT -> aim LEFT",
         ):
-            _text(frame, line, (width - 340, help_y), (230, 230, 230), 0.48)
+            _text(frame, line, (width - 360, help_y), (230, 230, 230), 0.48)
             help_y += 18
 
     if flash and time.monotonic() < flash[2]:
@@ -243,10 +264,18 @@ def run_webcam(camera_index: int) -> int:
     try:
         recognizer = build_recognizer(DEFAULT_MODEL_PATH, config)
         capture = open_camera(config)
-        processor = GestureProcessor(config)
+        calibration_path = Path(config.calibration_path)
+        saved_profile = load_profile(calibration_path)
+        processor = GestureProcessor(config, saved_profile)
         print(
             f"Gesture lab running - camera {camera_index} at "
             f"{config.frame_width}x{config.frame_height}. Press Q or Esc to quit.",
+            flush=True,
+        )
+        print(
+            f"Three-axis calibration: {calibration_path} "
+            f"({'loaded' if calibration_path.exists() else 'defaults'}). "
+            "Press C for guided calibration.",
             flush=True,
         )
 
@@ -280,6 +309,7 @@ def run_webcam(camera_index: int) -> int:
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             timestamp = max(last_timestamp + 1, int(now * 1000))
             last_timestamp = timestamp
+            processing_start = time.monotonic()
             gesture, score, landmarks = read_observation(
                 rgb, recognizer, timestamp, config
             )
@@ -287,9 +317,18 @@ def run_webcam(camera_index: int) -> int:
                 gesture, score, landmarks,
                 frame.shape[1], frame.shape[0], now,
             )
+            processing_ms = (time.monotonic() - processing_start) * 1000.0
+            processor.record_performance(fps, processing_ms)
             if events:
                 _log_events(events, now)
                 flash = _flash(events, now)
+            measured = processor.consume_calibration_result()
+            if measured is not None:
+                save_profile(calibration_path, measured)
+                processor.set_profile(measured)
+                flash = [
+                    "THREE-AXIS CALIBRATION SAVED", (0, 255, 0), now + 2.0,
+                ]
             last_landmarks = landmarks
             last_snapshot = processor.snapshot()
 
@@ -306,6 +345,13 @@ def run_webcam(camera_index: int) -> int:
                 reset_events = processor.reset(time.monotonic())
                 _log_events(reset_events, time.monotonic())
                 flash = [ "RECALIBRATED - show a centred open palm", (0, 200, 255), now + 1.2]
+            elif key in (ord("c"), ord("C")):
+                calibrate_events = processor.start_calibration(time.monotonic())
+                _log_events(calibrate_events, time.monotonic())
+                flash = [
+                    "CALIBRATION - show palm, close fist, follow prompts",
+                    (0, 255, 0), now + 2.0,
+                ]
             elif key in (ord("h"), ord("H")):
                 show_help = not show_help
             elif key in (ord("d"), ord("D")):

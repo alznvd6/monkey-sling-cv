@@ -5,11 +5,22 @@ import type {
   GestureServerMessage,
 } from '../input/gestureProtocol';
 import type { InputMode } from '../input/InputModeManager';
+import { CV_AIM_TUNING } from '../gameplay/CVAimConfig';
 
 export interface InputModePanelOptions {
   onModeChange: (mode: InputMode) => void;
   onRecalibrate: () => void;
+  onCalibrate: () => void;
+  /** `?cvDebug=1` reveals raw depth/elevation/lateral and timing values. */
+  debug?: boolean;
 }
+
+const STEP_LABELS: Record<string, string> = {
+  NEUTRAL: 'Neutral hold',
+  DEPTH: 'Depth: away',
+  VERTICAL: 'Vertical: low/high',
+  LATERAL: 'Lateral: left/right',
+};
 
 const CONNECTION_LABELS: Record<GestureConnectionStatus, string> = {
   idle: 'Off',
@@ -25,17 +36,25 @@ export class InputModePanel {
   private readonly root: HTMLElement;
   private readonly onModeChange: (mode: InputMode) => void;
   private readonly onRecalibrate: () => void;
+  private readonly onCalibrate: () => void;
+  private readonly debugEnabled: boolean;
   private readonly buttons = new Map<InputMode, HTMLButtonElement>();
   private readonly statusText: HTMLElement;
   private readonly connection: HTMLElement;
   private readonly phase: HTMLElement;
   private readonly hand: HTMLElement;
+  private readonly calibrationRow: HTMLElement;
+  private readonly calibrationValue: HTMLElement;
   private readonly powerFill: HTMLElement;
   private readonly powerLabel: HTMLElement;
+  private readonly pitchFill: HTMLElement;
+  private readonly pitchLabel: HTMLElement;
   private readonly aimDot: HTMLElement;
   private readonly aimLabel: HTMLElement;
   private readonly hint: HTMLElement;
   private readonly recalibrate: HTMLButtonElement;
+  private readonly calibrate: HTMLButtonElement;
+  private readonly debug: HTMLElement;
   private readonly error: HTMLElement;
 
   private mode: InputMode = 'pointer';
@@ -44,6 +63,8 @@ export class InputModePanel {
   constructor(container: HTMLElement, options: InputModePanelOptions) {
     this.onModeChange = options.onModeChange;
     this.onRecalibrate = options.onRecalibrate;
+    this.onCalibrate = options.onCalibrate;
+    this.debugEnabled = options.debug ?? false;
     this.root = document.createElement('aside');
     this.root.className = 'cv-panel';
     this.root.dataset.cvMode = 'pointer';
@@ -65,6 +86,9 @@ export class InputModePanel {
       <dl class="cv-panel__telemetry" data-cv-telemetry>
         <div><dt>Phase</dt><dd data-cv-phase>—</dd></div>
         <div><dt>Hand</dt><dd data-cv-hand>—</dd></div>
+        <div data-cv-calibration-row hidden>
+          <dt>Calibration</dt><dd data-cv-calibration>—</dd>
+        </div>
       </dl>
       <div class="cv-panel__meter">
         <span class="cv-panel__meter-label">Power</span>
@@ -73,6 +97,13 @@ export class InputModePanel {
         </span>
         <span class="cv-panel__meter-value" data-cv-power-label>0%</span>
       </div>
+      <div class="cv-panel__meter">
+        <span class="cv-panel__meter-label">Pitch</span>
+        <span class="cv-panel__meter-track">
+          <span class="cv-panel__meter-fill cv-panel__meter-fill--pitch" data-cv-pitch></span>
+        </span>
+        <span class="cv-panel__meter-value" data-cv-pitch-label>—</span>
+      </div>
       <div class="cv-panel__aim">
         <span class="cv-panel__aim-track"><span class="cv-panel__aim-dot" data-cv-aim></span></span>
         <span class="cv-panel__aim-label" data-cv-aim-label>Centre</span>
@@ -80,9 +111,15 @@ export class InputModePanel {
       <p class="cv-panel__hint" data-cv-hint>
         Show an open palm near the centre, then close a fist to pull.
       </p>
-      <button type="button" class="cv-panel__recalibrate" data-cv-recalibrate disabled>
-        Recalibrate
-      </button>
+      <div class="cv-panel__buttons">
+        <button type="button" class="cv-panel__recalibrate" data-cv-recalibrate disabled>
+          Recalibrate
+        </button>
+        <button type="button" class="cv-panel__calibrate" data-cv-calibrate disabled>
+          Calibrate 3-axis
+        </button>
+      </div>
+      <pre class="cv-panel__debug" data-cv-debug hidden></pre>
       <p class="cv-panel__error" data-cv-error hidden></p>
     `;
     container.append(this.root);
@@ -91,24 +128,39 @@ export class InputModePanel {
     const connection = this.root.querySelector<HTMLElement>('[data-cv-connection]');
     const phase = this.root.querySelector<HTMLElement>('[data-cv-phase]');
     const hand = this.root.querySelector<HTMLElement>('[data-cv-hand]');
+    const calibrationRow =
+      this.root.querySelector<HTMLElement>('[data-cv-calibration-row]');
+    const calibrationValue =
+      this.root.querySelector<HTMLElement>('[data-cv-calibration]');
     const powerFill = this.root.querySelector<HTMLElement>('[data-cv-power]');
     const powerLabel = this.root.querySelector<HTMLElement>('[data-cv-power-label]');
+    const pitchFill = this.root.querySelector<HTMLElement>('[data-cv-pitch]');
+    const pitchLabel =
+      this.root.querySelector<HTMLElement>('[data-cv-pitch-label]');
     const aimDot = this.root.querySelector<HTMLElement>('[data-cv-aim]');
     const aimLabel = this.root.querySelector<HTMLElement>('[data-cv-aim-label]');
     const hint = this.root.querySelector<HTMLElement>('[data-cv-hint]');
     const recalibrate = this.root.querySelector<HTMLButtonElement>('[data-cv-recalibrate]');
+    const calibrate = this.root.querySelector<HTMLButtonElement>('[data-cv-calibrate]');
+    const debug = this.root.querySelector<HTMLElement>('[data-cv-debug]');
     const error = this.root.querySelector<HTMLElement>('[data-cv-error]');
     if (
       !statusText ||
       !connection ||
       !phase ||
       !hand ||
+      !calibrationRow ||
+      !calibrationValue ||
       !powerFill ||
       !powerLabel ||
+      !pitchFill ||
+      !pitchLabel ||
       !aimDot ||
       !aimLabel ||
       !hint ||
       !recalibrate ||
+      !calibrate ||
+      !debug ||
       !error
     ) {
       throw new Error('Input mode panel elements were not created.');
@@ -117,12 +169,18 @@ export class InputModePanel {
     this.connection = connection;
     this.phase = phase;
     this.hand = hand;
+    this.calibrationRow = calibrationRow;
+    this.calibrationValue = calibrationValue;
     this.powerFill = powerFill;
     this.powerLabel = powerLabel;
+    this.pitchFill = pitchFill;
+    this.pitchLabel = pitchLabel;
     this.aimDot = aimDot;
     this.aimLabel = aimLabel;
     this.hint = hint;
     this.recalibrate = recalibrate;
+    this.calibrate = calibrate;
+    this.debug = debug;
     this.error = error;
 
     this.root
@@ -146,6 +204,8 @@ export class InputModePanel {
       button.setAttribute('aria-pressed', String(active));
     }
     this.recalibrate.disabled = mode !== 'gesture' || this.connectionStatus !== 'connected';
+    this.debug.hidden = mode !== 'gesture' || !this.debugEnabled;
+    this.updateButtons();
     if (mode === 'pointer') {
       this.statusText.textContent = 'Mouse / touch is active.';
       this.hint.textContent = 'Drag the loaded coconut with the pointer.';
@@ -163,7 +223,7 @@ export class InputModePanel {
     this.root.dataset.cvConnection = status;
     this.connection.textContent = CONNECTION_LABELS[status];
     this.connection.dataset.state = status;
-    this.recalibrate.disabled = this.mode !== 'gesture' || status !== 'connected';
+    this.updateButtons();
     if (this.mode !== 'gesture') {
       return;
     }
@@ -195,13 +255,56 @@ export class InputModePanel {
     this.hand.textContent = telemetry.handPresent
       ? `${telemetry.gesture ?? 'Hand'} · ${Math.round(telemetry.confidence * 100)}%`
       : 'No hand';
+
     const power = Math.min(1, Math.max(0, telemetry.power));
     this.powerFill.style.transform = `scaleX(${power})`;
     this.powerLabel.textContent = `${Math.round(power * 100)}%`;
+
+    const pulling = telemetry.phase === 'PULLING' || telemetry.active;
+    const pitchSteer = pulling
+      ? Math.min(1, Math.max(-1, telemetry.steeringY))
+      : 0;
+    const elevation = (pitchSteer + 1) / 2;
+    const pitchDeg =
+      CV_AIM_TUNING.pitchMinDeg +
+      elevation * (CV_AIM_TUNING.pitchMaxDeg - CV_AIM_TUNING.pitchMinDeg);
+    this.pitchFill.style.transform = `scaleX(${pulling ? elevation : 0})`;
+    this.pitchLabel.textContent = pulling ? `${Math.round(pitchDeg)}°` : '—';
+
     const steering = Math.min(1, Math.max(-1, telemetry.steeringX));
     this.aimDot.style.left = `${50 + steering * 44}%`;
-    this.aimLabel.textContent =
-      steering < -0.08 ? 'Left' : steering > 0.08 ? 'Right' : 'Centre';
+    if (Math.abs(steering) <= 0.08) {
+      this.aimLabel.textContent = 'Centre';
+    } else {
+      const side = steering < 0 ? 'Left' : 'Right';
+      const yawDeg = Math.round(Math.abs(steering) * CV_AIM_TUNING.yawMaxDeg);
+      this.aimLabel.textContent = `${side} ${yawDeg}°`;
+    }
+
+    if (telemetry.calibrating) {
+      this.calibrationRow.hidden = false;
+      const step = telemetry.calibrationStep;
+      this.calibrationValue.textContent = step
+        ? (STEP_LABELS[step] ?? step)
+        : 'Arm the pull';
+    } else {
+      this.calibrationRow.hidden = true;
+    }
+
+    if (this.debugEnabled && this.mode === 'gesture') {
+      const baseline = telemetry.baselineSpan === null
+        ? '—'
+        : `${telemetry.baselineSpan.toFixed(1)}px`;
+      this.debug.textContent = [
+        `depthRatio ${telemetry.depthRatio.toFixed(3)}`,
+        `elevation ${telemetry.elevation.toFixed(3)}`,
+        `lateral ${telemetry.lateral.toFixed(3)}`,
+        `power ${telemetry.power.toFixed(3)} yaw ${telemetry.steeringX.toFixed(3)} pitch ${telemetry.steeringY.toFixed(3)}`,
+        `baseline ${baseline} confidence ${telemetry.confidence.toFixed(2)}`,
+        `fps ${telemetry.fps.toFixed(1)} processing ${telemetry.processingMs.toFixed(1)}ms`,
+      ].join('\n');
+    }
+
     if (this.mode === 'gesture' && telemetry.calibrationMessage) {
       this.hint.textContent = telemetry.calibrationMessage;
     }
@@ -238,9 +341,21 @@ export class InputModePanel {
     this.buttons.clear();
   }
 
+  private updateButtons(): void {
+    const enabled = this.mode === 'gesture' && this.connectionStatus === 'connected';
+    this.recalibrate.disabled = !enabled;
+    this.calibrate.disabled = !enabled;
+  }
+
   private readonly handleClick = (event: Event): void => {
     const target = event.target;
     if (!(target instanceof Element)) {
+      return;
+    }
+    if (target.closest('[data-cv-calibrate]')) {
+      if (!this.calibrate.disabled) {
+        this.onCalibrate();
+      }
       return;
     }
     if (target.closest('[data-cv-recalibrate]')) {

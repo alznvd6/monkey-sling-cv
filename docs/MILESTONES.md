@@ -200,7 +200,7 @@
 - `npm run build` passes (existing chunk-size advisory only). Peak 1-5 view: 52 bodies,
   594 draw calls, 147,878 triangles; draw-call reduction is left to M6.
 
-## CV-1 - Hand Gesture Input (implemented; one manual acceptance run outstanding)
+## CV-1 - Hand Gesture Input (implemented; control semantics superseded by CV-2)
 - [x] Local Python 3.12/MediaPipe service with a pure, tested state machine
 - [x] Versioned loopback WebSocket protocol with validation and reset
 - [x] TypeScript client/adapter/panel driving the existing slingshot
@@ -230,6 +230,35 @@
 - Not yet performed: a human fist/pull/release in front of the real service.
   This is recorded as partial, not claimed as verified. Mac/Linux and
   non-Chrome browsers are untested.
+
+## CV-2 - Calibrated Three-Axis Control (implemented; live human validation outstanding)
+- [x] Depth → power: fist moving away increases power; relative palm-size proxy, never absolute Z
+- [x] Vertical → pitch: low hand flat, high hand 0–30° ballistic arc
+- [x] Lateral → yaw: hand left aims right, hand right aims left, once-mirrored sign
+- [x] Guided NEUTRAL/DEPTH/VERTICAL/LATERAL calibration with local, gitignored persistence
+- [x] Exact 3D direction/velocity reusing the existing Rapier launch and preview path
+- [x] Axis independence, deadzones, smoothing, and diagnostic telemetry
+- [x] 61 Python tests, 46 TypeScript tests, and a passing production build
+- [ ] Live human three-axis interaction and real-profile calibration
+
+**Implemented**
+- Python: `calibration.py` (atomic dimensionless profile, timed session,
+  per-axis fallback), robust median palm scale, calibrated axis math normalised
+  by the engage baseline, `calibrate` command, profile load/save, optional
+  `depthRatio/elevation/lateral/calibrating/calibrationStep/fps/processingMs`.
+- Browser: `mapGestureToAim` (`direction = (cos p cos y, sin p, cos p sin y)`,
+  speed from power only, pouch offset opposite the shot), controller firing the
+  explicit velocity through `fire()`, pitch meter, calibration step, Calibrate
+  3-axis button, `?cvDebug=1`.
+- Lab: `C` calibration, depth/pitch/yaw overlay, strict "fist away" guidance.
+- Calibration completes with `CANCEL`, never a shot; release remains
+  exactly-once; profiles are gitignored.
+
+**Verification**
+- `npm test`: 46/46; Python `unittest`: 61/61; `npm run build`: pass (95
+  modules, chunk-size advisory only).
+- Not performed: any live webcam/human three-axis run or real profile
+  calibration. Recorded as partial, not claimed complete.
 
 ## M6 - Visual Polish & Asset Production (next)
 - [ ] Final stylized models and materials

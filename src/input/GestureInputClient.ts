@@ -2,6 +2,7 @@ import {
   DEFAULT_GESTURE_WS_URL,
   GESTURE_SERVICE_NAME,
   GestureProtocolError,
+  buildGestureCalibrateMessage,
   buildGestureResetMessage,
   parseGestureMessage,
 } from './gestureProtocol';
@@ -115,12 +116,21 @@ export class GestureInputClient {
 
   /** Commands the Python service to recalibrate and cancel any live pull. */
   sendReset(): boolean {
+    return this.sendCommand(buildGestureResetMessage());
+  }
+
+  /** Starts the guided three-axis calibration on a live, handshaken socket. */
+  sendCalibrate(): boolean {
+    return this.sendCommand(buildGestureCalibrateMessage());
+  }
+
+  private sendCommand(payload: string): boolean {
     const socket = this.socket;
     if (!socket || !this.helloReceived || socket.readyState !== 1) {
       return false;
     }
     try {
-      socket.send(buildGestureResetMessage());
+      socket.send(payload);
       return true;
     } catch {
       return false;

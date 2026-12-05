@@ -1,8 +1,8 @@
 /**
  * Versioned browser side of the localhost gesture protocol.
  *
- * Python -> browser messages only. The browser may send a single `reset`
- * command; everything else is rejected by the Python service.
+ * Python -> browser messages only. The browser may send `reset` or `calibrate`
+ * commands; everything else is rejected by the Python service.
  */
 
 export const GESTURE_PROTOCOL_VERSION = 1;
@@ -36,6 +36,14 @@ export interface GestureStateMessage {
   baselineSpan: number | null;
   centered: boolean;
   calibrationMessage: string;
+  /** Optional diagnostics added after protocol v1; older servers omit them. */
+  calibrating?: boolean;
+  calibrationStep?: string;
+  depthRatio?: number;
+  elevation?: number;
+  lateral?: number;
+  fps?: number;
+  processingMs?: number;
 }
 
 export interface GestureReleaseMessage {
@@ -142,6 +150,56 @@ function readSeq(source: Record<string, unknown>): number {
   return seq;
 }
 
+function readOptionalBoolean(
+  source: Record<string, unknown>,
+  key: string,
+  fallback: boolean,
+): boolean {
+  const value = source[key];
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== 'boolean') {
+    fail(`${key} must be a boolean`);
+  }
+  return value;
+}
+
+function readOptionalString(
+  source: Record<string, unknown>,
+  key: string,
+  maxLength: number,
+): string {
+  const value = source[key];
+  if (value === undefined) {
+    return '';
+  }
+  if (typeof value !== 'string' || value.length > maxLength) {
+    fail(`${key} must be a string of at most ${maxLength} characters`);
+  }
+  return value;
+}
+
+function readOptionalNumber(
+  source: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  const value = source[key];
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    fail(`${key} must be a finite number`);
+  }
+  if (value < min || value > max) {
+    fail(`${key} is outside [${min}, ${max}]`);
+  }
+  return value;
+}
+
 function readPhase(source: Record<string, unknown>): GesturePhase {
   const phase = source.phase;
   if (typeof phase !== 'string' || !PHASES.has(phase)) {
@@ -217,6 +275,13 @@ export function parseGestureMessage(raw: string): GestureServerMessage {
       baselineSpan: baseline,
       centered: readBoolean(source, 'centered'),
       calibrationMessage: readString(source, 'calibrationMessage', 500),
+      calibrating: readOptionalBoolean(source, 'calibrating', false),
+      calibrationStep: readOptionalString(source, 'calibrationStep', 40),
+      depthRatio: readOptionalNumber(source, 'depthRatio', 0, 4, 1),
+      elevation: readOptionalNumber(source, 'elevation', 0, 1, 0),
+      lateral: readOptionalNumber(source, 'lateral', -1, 1, 0),
+      fps: readOptionalNumber(source, 'fps', 0, 240, 0),
+      processingMs: readOptionalNumber(source, 'processingMs', 0, 1000, 0),
     };
   }
 
@@ -261,5 +326,12 @@ export function buildGestureResetMessage(): string {
   return JSON.stringify({
     version: GESTURE_PROTOCOL_VERSION,
     type: 'reset',
+  });
+}
+
+export function buildGestureCalibrateMessage(): string {
+  return JSON.stringify({
+    version: GESTURE_PROTOCOL_VERSION,
+    type: 'calibrate',
   });
 }

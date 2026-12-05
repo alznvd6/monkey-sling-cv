@@ -1,9 +1,14 @@
 """Shared tuning for the Monkey Sling gesture lab and WebSocket service.
 
-The defaults were preserved from the supplied lab script where they still made
-sense. Steering is now neutral at the fist anchor, normalised to [-1, 1], and
-the release threshold is high enough that a release can clear the game's own
-minimum draw (0.45 / 2.4 = 0.1875). Values are read once at process start.
+The control model is three independent axes:
+
+- depth (apparent palm scale) -> power        [0, 1]
+- vertical hand height        -> pitch        steeringY [-1, 1] (-1 flat, +1 max)
+- lateral hand position       -> yaw          steeringX [-1, 1] (-1 left, +1 right)
+
+`CV_CONTROL_CONFIG` is the single source of truth for the normalised tuning.
+Camera-space degree limits live in `src/gameplay/CVAimConfig.ts` because they
+are applied when the browser builds the 3D launch direction.
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_MODEL_PATH = BASE_DIR / "models" / "gesture_recognizer.task"
+DEFAULT_CALIBRATION_PATH = BASE_DIR / "calibration.json"
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/"
     "gesture_recognizer/float16/latest/gesture_recognizer.task"
@@ -40,6 +46,41 @@ HAND_CONNECTIONS = (
 # Using these five points prevents the aim from jumping when the hand opens to
 # release a shot.
 PALM_LANDMARKS = (0, 5, 9, 13, 17)
+
+# Several palm measurements instead of a single projected distance. A hand
+# rotated about the view axis foreshortens individual pairs differently; the
+# median of these palm-chord lengths changes far less than the 5-17 span alone.
+# All lengths scale linearly with apparent hand size (and therefore with
+# distance), so the median is a robust relative-depth proxy.
+PALM_SCALE_PAIRS = ((5, 17), (0, 9), (0, 5), (0, 17), (5, 9), (9, 13), (13, 17))
+
+# Calibration defaults, expressed in hand-relative units (see calibration.py).
+DEFAULT_DEPTH_MIN_RATIO = 0.74
+DEFAULT_VERTICAL_LOW = -0.35
+DEFAULT_VERTICAL_HIGH = 0.65
+DEFAULT_LATERAL_LEFT = -0.55
+DEFAULT_LATERAL_RIGHT = 0.55
+
+CV_CONTROL_CONFIG = {
+    "power": {
+        "min": 0.0,
+        "max": 1.0,
+        "deadzone": 0.04,
+        "smoothing": 0.25,
+    },
+    "pitch": {
+        "min_degrees": 0.0,
+        "max_degrees": 30.0,
+        "deadzone": 0.05,
+        "smoothing": 0.20,
+    },
+    "yaw": {
+        "min_degrees": -18.0,
+        "max_degrees": 18.0,
+        "deadzone": 0.08,
+        "smoothing": 0.20,
+    },
+}
 
 DEFAULT_ORIGINS = (
     "http://127.0.0.1:5173",
@@ -71,23 +112,35 @@ class GestureConfig:
     release_display_seconds: float = 1.0
     cancel_display_seconds: float = 1.2
 
+    # Axis 1: apparent palm scale shrink relative to the fist-engage baseline.
+    power_deadzone: float = CV_CONTROL_CONFIG["power"]["deadzone"]
+    power_smoothing: float = CV_CONTROL_CONFIG["power"]["smoothing"]
     min_shrink: float = 0.04
     max_shrink: float = 0.25
     # 0.20 maps to a 0.48 m draw, which clears the game's 0.45 m minimum.
     min_release_power: float = 0.20
 
-    # Steering is (palm movement / baseline palm span). A full-screen-width
-    # movement is far beyond 0.9 spans, so this caps comfortably.
-    steering_full_scale: float = 0.9
-    steering_deadzone: float = 0.12
+    # Axis 2: vertical hand height -> pitch. Deadzone is in hand-relative units
+    # around the fist anchor; smoothing is a per-frame EMA weight.
+    enable_vertical_aim: bool = True
+    pitch_deadzone: float = CV_CONTROL_CONFIG["pitch"]["deadzone"]
+    pitch_smoothing: float = CV_CONTROL_CONFIG["pitch"]["smoothing"]
 
-    enable_vertical_aim: bool = False
-    vertical_aim_scale: float = 0.6
+    # Axis 3: lateral hand position -> yaw (inverse target mapping).
+    yaw_deadzone: float = CV_CONTROL_CONFIG["yaw"]["deadzone"]
+    yaw_smoothing: float = CV_CONTROL_CONFIG["yaw"]["smoothing"]
 
-    # Calibration guards: reject impossible palm spans rather than dividing by
-    # them, and expose the captured baseline to the UI.
-    min_baseline_span_px: float = 40.0
-    max_baseline_span_px: float = 500.0
+    # Guided calibration. Times are per step; the neutral step is shorter.
+    calibration_enabled: bool = True
+    calibration_path: str = str(DEFAULT_CALIBRATION_PATH)
+    calibration_step_seconds: float = 3.0
+    calibration_neutral_seconds: float = 1.2
+
+    # Calibration guards: reject impossible palm scales rather than dividing
+    # by them, and expose the captured baseline to the UI. These are median
+    # palm-chord lengths in pixels, not the raw 5-17 span.
+    min_baseline_span_px: float = 25.0
+    max_baseline_span_px: float = 420.0
 
     server_host: str = "127.0.0.1"
     server_port: int = 8765

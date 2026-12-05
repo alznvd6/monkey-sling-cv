@@ -296,23 +296,27 @@ webcam → VisionWorker (Python thread) → GestureProcessor → GestureService
 ```
 
 - `tools/gesture_control/` owns the camera, MediaPipe recognizer, pure state
-  machine, protocol, and tests. It never imports game code.
+  machine, guided three-axis calibration, protocol, and tests. It never imports
+  game code.
 - `src/input/gestureProtocol.ts` validates every server frame; `GestureInputClient`
   owns the socket, handshake, sequence, and reconnect; `GestureInputAdapter`
   owns at most one draw and forwards a release only while that draw is active;
-  `gestureMapping.ts` maps normalized power/steering into the existing draw
-  volume; `InputModeManager` selects `pointer` or `gesture`.
+  `gestureMapping.ts` maps power/pitch/yaw into an exact 3D launch direction
+  (forward +X, up +Y, shooter right +Z) and pouch offset;
+  `InputModeManager` selects `pointer` or `gesture`.
 - `SlingshotController` keeps its pointer path intact and adds
   `setExternalInputEnabled`, `beginGestureAim`, `updateGestureDraw`,
   `releaseGestureAim`, and `cancelGestureAim`. Gesture release reuses
-  `endAim(true)` → `fire()`, so ammo, reload, HUD, preview, and physics are
-  shared.
+  `endAim(true)` → `fire()`, launching the explicit aim velocity, so ammo,
+  reload, HUD, preview, and physics are shared.
 - `GameApp` cancels gesture draws and requests a Python reset on mode, camera,
-  level, outcome, blur, and visibility changes. `InputModePanel` shows mode,
-  connection, phase, hand/power/steering, calibration, and errors.
-- Python only sends `hello/state/release/cancel/status`; the browser may only
-  send `reset`. The service binds loopback, checks origins, limits frames, and
-  allows one client.
+  level, outcome, blur, and visibility changes; **Calibrate 3-axis** sends the
+  `calibrate` command. `InputModePanel` shows mode, connection, phase,
+  hand/power/pitch/yaw, calibration step, and errors.
+- Python sends `hello/state/release/cancel/status`; the browser may send
+  `reset` or `calibrate`. The service binds loopback, checks origins, limits
+  frames, allows one client, and persists a gitignored dimensionless
+  calibration profile.
 
 Design and protocol: `docs/COMPUTER_VISION_DESIGN.md`. Setup:
 `COMPUTER_VISION_SETUP.md`. Evidence and limitations:

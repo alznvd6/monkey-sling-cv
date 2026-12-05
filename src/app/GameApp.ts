@@ -171,6 +171,14 @@ export class GameApp {
         this.gestureAdapter?.cancelActive();
         this.gestureClient?.sendReset();
       },
+      onCalibrate: () => {
+        if (this.inputModeManager?.mode !== 'gesture') {
+          return;
+        }
+        this.gestureAdapter?.cancelActive();
+        this.gestureClient?.sendCalibrate();
+      },
+      debug: new URLSearchParams(window.location.search).has('cvDebug'),
     });
     const gestureAdapter = new GestureInputAdapter({
       target: {

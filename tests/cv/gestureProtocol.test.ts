@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   GestureProtocolError,
   MAX_GESTURE_MESSAGE_LENGTH,
+  buildGestureCalibrateMessage,
   buildGestureResetMessage,
   parseGestureMessage,
 } from '../../src/input/gestureProtocol';
@@ -111,6 +112,68 @@ describe('parseGestureMessage', () => {
     ).toThrow(/level/);
   });
 
+  it('parses optional diagnostics and defaults them for older servers', () => {
+    expect(parseGestureMessage(encode(state(1)))).toMatchObject({
+      calibrating: false,
+      calibrationStep: '',
+      depthRatio: 1.1,
+      elevation: 0.5,
+      lateral: 0,
+      fps: 30,
+      processingMs: 12,
+    });
+
+    const legacy = {
+      version: 1,
+      type: 'state',
+      seq: 1,
+      phase: 'IDLE',
+      handPresent: false,
+      gesture: null,
+      confidence: 0,
+      power: 0,
+      steeringX: 0,
+      steeringY: 0,
+      calibrated: false,
+      baselineSpan: null,
+      centered: false,
+      calibrationMessage: 'Show an open palm',
+    };
+    expect(parseGestureMessage(encode(legacy))).toMatchObject({
+      calibrating: false,
+      calibrationStep: '',
+      depthRatio: 1,
+      elevation: 0,
+      lateral: 0,
+      fps: 0,
+      processingMs: 0,
+    });
+  });
+
+  it('validates optional diagnostic ranges and types', () => {
+    expect(() => parseGestureMessage(encode(state(1, { fps: 300 })))).toThrow(
+      /fps/,
+    );
+    expect(() =>
+      parseGestureMessage(encode(state(1, { processingMs: -1 }))),
+    ).toThrow(/processingMs/);
+    expect(() =>
+      parseGestureMessage(encode(state(1, { depthRatio: 5 }))),
+    ).toThrow(/depthRatio/);
+    expect(() =>
+      parseGestureMessage(encode(state(1, { elevation: -0.1 }))),
+    ).toThrow(/elevation/);
+    expect(() => parseGestureMessage(encode(state(1, { lateral: 2 })))).toThrow(
+      /lateral/,
+    );
+    expect(() =>
+      parseGestureMessage(encode(state(1, { calibrating: 1 as never }))),
+    ).toThrow(/calibrating/);
+    expect(() =>
+      parseGestureMessage(encode(state(1, { calibrationStep: 3 as never }))),
+    ).toThrow(/calibrationStep/);
+  });
+
   it('rejects malformed JSON, non-objects, and oversized messages', () => {
     for (const raw of ['not json', '[]', 'null', '"hello"', '{']) {
       expect(() => parseGestureMessage(raw)).toThrow(GestureProtocolError);
@@ -119,10 +182,14 @@ describe('parseGestureMessage', () => {
     expect(() => parseGestureMessage(oversized)).toThrow(/large/);
   });
 
-  it('builds the only browser command with the current version', () => {
+  it('builds the only browser commands with the current version', () => {
     expect(JSON.parse(buildGestureResetMessage())).toEqual({
       version: 1,
       type: 'reset',
+    });
+    expect(JSON.parse(buildGestureCalibrateMessage())).toEqual({
+      version: 1,
+      type: 'calibrate',
     });
   });
 });

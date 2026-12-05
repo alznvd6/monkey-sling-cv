@@ -901,7 +901,8 @@ button {
 }
 
 .cv-panel__mode:focus-visible,
-.cv-panel__recalibrate:focus-visible {
+.cv-panel__recalibrate:focus-visible,
+.cv-panel__calibrate:focus-visible {
   outline: 2px solid #ffd36a;
   outline-offset: 2px;
 }
@@ -925,6 +926,10 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.cv-panel__telemetry > div[hidden] {
+  display: none;
 }
 
 .cv-panel__telemetry dt {
@@ -978,9 +983,13 @@ button {
   transition: transform 0.06s linear;
 }
 
+.cv-panel__meter-fill--pitch {
+  background: linear-gradient(90deg, #7cc7ff, #ffe066 55%, #ff8a3c);
+}
+
 .cv-panel__meter-value {
   flex: none;
-  width: 30px;
+  width: 34px;
   color: #eaf7f5;
   font-size: 9px;
   font-variant-numeric: tabular-nums;
@@ -1022,11 +1031,12 @@ button {
 
 .cv-panel__aim-label {
   flex: none;
-  width: 38px;
+  width: 62px;
   color: #cfe9e6;
   font-size: 9px;
   font-weight: 800;
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .cv-panel__hint {
@@ -1037,7 +1047,14 @@ button {
   line-height: 1.35;
 }
 
-.cv-panel__recalibrate {
+.cv-panel__buttons {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 6px;
+}
+
+.cv-panel__recalibrate,
+.cv-panel__calibrate {
   appearance: none;
   padding: 7px 10px;
   border: 1px solid var(--glass-border);
@@ -1047,15 +1064,45 @@ button {
   font-size: 10.5px;
   font-weight: 800;
   cursor: pointer;
+  white-space: nowrap;
 }
 
-.cv-panel__recalibrate:hover:not(:disabled) {
+.cv-panel__calibrate {
+  border-color: rgb(255 211 106 / 42%);
+  background: rgb(255 211 106 / 12%);
+  color: #ffe7ab;
+}
+
+.cv-panel__recalibrate:hover:not(:disabled),
+.cv-panel__calibrate:hover:not(:disabled) {
   background: rgb(255 255 255 / 14%);
 }
 
-.cv-panel__recalibrate:disabled {
+.cv-panel__calibrate:hover:not(:disabled) {
+  background: rgb(255 211 106 / 22%);
+}
+
+.cv-panel__recalibrate:disabled,
+.cv-panel__calibrate:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+.cv-panel__debug {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgb(0 0 0 / 28%);
+  color: #9fd6cd;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cv-panel__debug[hidden] {
+  display: none;
 }
 
 .cv-panel__error {
@@ -1080,7 +1127,8 @@ button {
 .cv-panel[data-cv-mode="pointer"] .cv-panel__telemetry,
 .cv-panel[data-cv-mode="pointer"] .cv-panel__meter,
 .cv-panel[data-cv-mode="pointer"] .cv-panel__aim,
-.cv-panel[data-cv-mode="pointer"] .cv-panel__recalibrate,
+.cv-panel[data-cv-mode="pointer"] .cv-panel__buttons,
+.cv-panel[data-cv-mode="pointer"] .cv-panel__debug,
 .cv-panel[data-cv-mode="pointer"] .cv-panel__error {
   display: none;
 }

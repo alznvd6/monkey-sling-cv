@@ -32,6 +32,10 @@ dist-ssr
 # Tests and coverage
 coverage/
 
+# Personal, machine-specific CV calibration (never commit)
+tools/gesture_control/calibration.json
+tools/gesture_control/calibration.local.json
+
 # Temporary agent/validation workspace
 tmp/
 

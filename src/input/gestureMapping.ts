@@ -1,3 +1,5 @@
+import { CV_AIM_TUNING } from '../gameplay/CVAimConfig';
+import type { CVAimTuning } from '../gameplay/CVAimConfig';
 import { SLINGSHOT_TUNING } from '../gameplay/SlingshotConfig';
 import type { SlingshotTuning } from '../gameplay/SlingshotConfig';
 
@@ -9,6 +11,24 @@ export interface GestureDrawOffset {
   back: number;
 }
 
+export interface GestureAim {
+  /** Clamped normalised depth input. */
+  power: number;
+  /** Clamped normalised lateral input (+1 = aim toward world +Z). */
+  steeringX: number;
+  /** Clamped normalised vertical input (+1 = highest elevation). */
+  steeringY: number;
+  pitchDeg: number;
+  yawDeg: number;
+  /** Launch speed in m/s (power controls speed, never the aim angles). */
+  speed: number;
+  /** Unit launch direction in world space (forward is +X, up is +Y). */
+  direction: { x: number; y: number; z: number };
+  velocity: { x: number; y: number; z: number };
+  /** Visual pouch offset opposite the launch direction. */
+  offset: GestureDrawOffset;
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
     return 0;
@@ -17,31 +37,64 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
- * Converts normalized CV output into the existing slingshot draw volume.
+ * Converts the three independent CV axes into an exact 3D launch.
  *
- * power 0..1 -> 0..maxDraw backwards. steeringX -1..1 -> fixed lateral range;
- * steeringY +1 is up (the pouch is pulled down), and is always zero unless the
- * Python service enables vertical aim. The controller applies the same cone
- * and volume constraints as pointer input, so both input modes share physics.
+ * - power 0..1 sets speed only (minSpeed..maxSpeed).
+ * - steeringY -1..1 sets elevation pitchMinDeg..pitchMaxDeg.
+ * - steeringX -1..1 sets yaw -yawMaxDeg..+yawMaxDeg (+ = world +Z).
+ *
+ * The launch direction is built directly from pitch and yaw, so depth cannot
+ * leak into the aim and the vertical axis cannot alter the power. The returned
+ * visual pouch offset is the aim direction scaled by the drawn distance, which
+ * keeps the bands consistent with the actual shot.
  */
-export function mapGestureToOffset(
+export function mapGestureToAim(
   power: number,
   steeringX: number,
   steeringY: number,
   tuning: SlingshotTuning = SLINGSHOT_TUNING,
-): GestureDrawOffset {
+  aim: CVAimTuning = CV_AIM_TUNING,
+): GestureAim {
   const normalizedPower = clamp(power, 0, 1);
   const xSteer = clamp(steeringX, -1, 1);
   const ySteer = clamp(steeringY, -1, 1);
+
+  const pitchDeg =
+    aim.pitchMinDeg + ((ySteer + 1) / 2) * (aim.pitchMaxDeg - aim.pitchMinDeg);
+  const yawDeg = xSteer * aim.yawMaxDeg;
+  const pitch = (pitchDeg * Math.PI) / 180;
+  const yaw = (yawDeg * Math.PI) / 180;
+  const cosPitch = Math.cos(pitch);
+
+  const direction = {
+    x: cosPitch * Math.cos(yaw),
+    y: Math.sin(pitch),
+    z: cosPitch * Math.sin(yaw),
+  };
+  const speed =
+    tuning.minSpeed +
+    Math.pow(normalizedPower, tuning.powerExponent) *
+      (tuning.maxSpeed - tuning.minSpeed);
   const back = normalizedPower * tuning.maxDraw;
-  const y =
-    ySteer >= 0
-      ? -ySteer * tuning.maxVerticalDown
-      : -ySteer * tuning.maxVerticalUp;
+
   return {
-    x: -back,
-    y,
-    z: xSteer * tuning.maxLateral,
-    back,
+    power: normalizedPower,
+    steeringX: xSteer,
+    steeringY: ySteer,
+    pitchDeg,
+    yawDeg,
+    speed,
+    direction,
+    velocity: {
+      x: direction.x * speed,
+      y: direction.y * speed,
+      z: direction.z * speed,
+    },
+    offset: {
+      x: -direction.x * back,
+      y: -direction.y * back,
+      z: -direction.z * back,
+      back,
+    },
   };
 }

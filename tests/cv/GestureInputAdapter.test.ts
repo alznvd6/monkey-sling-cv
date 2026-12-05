@@ -58,9 +58,9 @@ describe('GestureInputAdapter', () => {
     const h = makeHarness();
 
     h.adapter.handleMessage(state(1, { power: 0.4 }));
-    h.adapter.handleMessage(release(2, 0.9, -0.35));
+    h.adapter.handleMessage(release(2, 0.9, -0.35, 0.6));
 
-    expect(h.updateGestureDraw).toHaveBeenLastCalledWith(0.9, -0.35, 0);
+    expect(h.updateGestureDraw).toHaveBeenLastCalledWith(0.9, -0.35, 0.6);
     expect(h.releaseGestureAim).toHaveBeenCalledTimes(1);
     expect(h.cancelGestureAim).not.toHaveBeenCalled();
     expect(h.adapter.isActive).toBe(false);
@@ -170,6 +170,32 @@ describe('GestureInputAdapter', () => {
       phase: 'RELEASE',
       power: 0,
       steeringX: 0,
+    });
+  });
+
+  it('forwards optional calibration diagnostics into telemetry', () => {
+    const h = makeHarness();
+
+    h.adapter.handleMessage(
+      state(1, {
+        calibrating: true,
+        calibrationStep: 'DEPTH',
+        depthRatio: 0.82,
+        elevation: 0.3,
+        lateral: -0.4,
+        fps: 24.5,
+        processingMs: 31,
+      }),
+    );
+
+    expect(h.telemetry.at(-1)).toMatchObject({
+      calibrating: true,
+      calibrationStep: 'DEPTH',
+      depthRatio: 0.82,
+      elevation: 0.3,
+      lateral: -0.4,
+      fps: 24.5,
+      processingMs: 31,
     });
   });
 });

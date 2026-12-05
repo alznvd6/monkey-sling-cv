@@ -1,24 +1,34 @@
 # Computer Vision Input Design (CV Edition)
 
-Status: implemented and automated-verified on Windows (2026-12-04). One manual
-human-gesture acceptance run remains; see `CV_INTEGRATION_REPORT.md`.
+Status: calibrated three-axis control implemented and automated-verified on
+Windows (2026-12-05). Live human three-axis acceptance and real-profile
+calibration are still outstanding; see `CV_INTEGRATION_REPORT.md`.
 
 This document describes how the Monkey Sling CV edition turns a webcam hand
-gesture into the existing slingshot pipeline. It covers process boundaries, the
-Python recognition core, the versioned localhost protocol, the browser input
-adapter, gameplay mapping, lifecycle safety, and known limitations.
+gesture into an exact 3D slingshot shot. It covers process boundaries, the
+Python recognition core, relative-depth estimation, guided calibration, the
+versioned localhost protocol, the browser adapter, gameplay mapping, lifecycle
+safety, diagnostics, and known limitations.
 
 ## 1. Goals and non-goals
 
 Goals:
 
-- Drive the existing `SlingshotController` with a hand gesture without
-  duplicating draw, launch, ammo, reload, or physics logic.
-- Keep the game fully playable with pointer input; gesture control is an
+- Three independent hand axes:
+  - **Depth → power**: an open palm arms the slingshot; a closed fist engages;
+    moving the fist **farther from the webcam** increases power. The calibrated
+    maximum distance is 100 %.
+  - **Vertical height → pitch**: a low hand fires near-horizontal; a high hand
+    fires a high ballistic arc. The arc is rendered and simulated by Rapier.
+  - **Lateral position → yaw**: hand **left** aims **right**, hand **right**
+    aims **left**, centred is neutral. Because the preview image is mirrored,
+    the sign is inverted exactly once.
+- Drive the existing `SlingshotController` with one shared launch path. There is
+  no second physics or firing system.
+- Keep the game fully playable with pointer input; gesture control remains an
   optional mode.
-- Keep all camera processing local. No video frame is sent to the browser or
-  any network service; only small numeric state messages cross the loopback
-  socket.
+- Keep all camera processing local. Only small numeric state messages cross the
+  loopback socket.
 - Make the recognizer testable without a camera and the browser adapter
   testable without the recognizer.
 - Fail safe: any loss of tracking, focus, camera, connection, level, or mode
@@ -26,11 +36,11 @@ Goals:
 
 Non-goals:
 
-- Custom model training, multi-hand tracking, skeletal animation, or depth
-  sensing.
+- Absolute metric depth, depth sensors, custom model training, multi-hand
+  tracking, or skeletal animation.
 - Sending video over the WebSocket or rendering the camera feed in the game UI.
 - Network play, remote camera access, or exposing the service beyond loopback.
-- Replacing pointer input or changing the game's physics/tuning.
+- Replacing pointer input or changing level data, scoring, or physics tuning.
 
 ## 2. Runtime architecture
 
@@ -39,12 +49,13 @@ Webcam (640x480, mirrored)
    │ frames
    ▼
 VisionWorker  ──────────────  background thread, owns camera + MediaPipe
-   │ GestureSnapshot
+   │ gesture, score, landmarks
    ▼
-GestureProcessor  ─────────  pure state machine + calibration math
+GestureProcessor  ─────────  pure state machine + calibrated 3-axis math
    │ snapshot/events
    ▼
-GestureService  ───────────  asyncio WebSocket server, protocol v1
+GestureService  ───────────  asyncio WebSocket server, protocol v1,
+   │                         calibration persistence
    │ JSON @ 20 Hz + events
    ▼  ws://127.0.0.1:8765
 GestureInputClient  ───────  handshake, validation, sequence, reconnect
@@ -54,13 +65,13 @@ GestureInputAdapter  ──────  owns one gesture draw, suppresses unsaf
    │ begin/update/release/cancel
    ▼
 SlingshotController  ──────  existing draw constraints, launch, ammo, reload
-   │ launch velocity + LevelState
+   │ explicit direction + speed
    ▼
-Existing Rapier physics, scoring, and level session
+Rapier projectile, trajectory preview, scoring, level session
 ```
 
 `InputModeManager` selects `pointer` or `gesture`; `InputModePanel` shows the
-mode, connection, phase, hand, power, steering, calibration hint, and errors.
+mode, connection, phase, hand, power, pitch/yaw, calibration status, and errors.
 `GameApp` wires the pieces and owns mode/lifecycle side effects. Camera and
 level systems are untouched by CV code; a camera change cancels a draw rather
 than moving the camera from gesture data.
@@ -68,264 +79,361 @@ than moving the camera from gesture data.
 The Python service never imports or opens the game. The browser never opens the
 camera and never parses images. The only contract is protocol v1.
 
-## 3. Python modules
+## 3. Axis semantics
+
+| Axis | Hand outcome | Normalised output | Game result |
+|---|---|---|---|
+| Depth | Fist moves **away** from camera | `power` 0..1 | Launch speed; drawn distance |
+| Vertical | Hand low / high | `steeringY` −1..+1 | Pitch 0°..30° elevation |
+| Lateral | Hand left / right | `steeringX` +1 / −1 | Yaw toward +Z (right) / −Z (left) |
+
+All three are independent:
+
+- Power depends only on apparent palm shrink, never on pitch/yaw.
+- Pitch and yaw are measured relative to the engage anchor and normalised by the
+  **engage-time baseline scale**, not the live scale. Moving the hand closer or
+  farther therefore cannot change the angular sensitivity.
+- Hand rotation changes some palm chords; the robust median scale (Section 4)
+  limits false power.
+- Speed depends only on power. Pitch/yaw never change speed.
+- Depth never changes the aim direction; vertical/lateral never change power.
+
+## 4. Relative depth, not metres
+
+MediaPipe landmark `z` is a weak, model-relative signal and is not treated as
+camera-space depth. Instead the pipeline uses relative apparent size:
+
+- `palm_scale_px` measures seven aspect-corrected palm chords between landmark
+  pairs (`PALM_SCALE_PAIRS`) and takes the **median**. A hand rotated about the
+  viewing axis foreshortens some chords but not all, so the median is far more
+  stable than the single index–pinky span.
+- The scale is smoothed with an EMA; the first pull frame resets the span so
+  there is no stale open-palm lag.
+- At fist engage the processor stores `baseline_scale`. Every subsequent ratio
+  is relative to that value.
+- `ratio = smoothed_scale / baseline_scale`. Moving away shrinks the apparent
+  palm, lowers the ratio, and raises power.
+- Baseline spans outside 25–420 px are rejected with a message instead of
+  producing garbage.
+- Calibration records `depth_min_ratio`, the smallest scale ratio the user
+  reaches. Power is normalised so that this ratio is 100 %.
+
+This is a per-user, per-camera relative estimate. It is never described or used
+as an absolute distance.
+
+## 5. Guided calibration
+
+A personal profile stores dimensionless ranges, not pixels or metres:
+
+```json
+{
+  "version": 1,
+  "depth_min_ratio": 0.74,
+  "vertical_low": -0.35,
+  "vertical_high": 0.65,
+  "lateral_left": -0.55,
+  "lateral_right": 0.55,
+  "measured": true,
+  "saved_at": "..."
+}
+```
+
+Workflow (one PULLING phase, no shots):
+
+1. Press **Calibrate 3-axis** in the panel (or `C` in the lab). Any active pull
+   is cancelled.
+2. Show a stable open palm, then close a fist. Calibration begins at engage.
+3. `NEUTRAL` (1.2 s): hold a comfortable neutral fist.
+4. `DEPTH` (3 s): move the fist away from the camera to maximum comfortable
+   draw.
+5. `VERTICAL` (3 s): move the fist down low, then up high.
+6. `LATERAL` (3 s): move the fist left, then right.
+7. Completion emits exactly one `CANCEL` with reason `calibration complete`,
+   never a `RELEASE`. The profile is saved and applied immediately.
+
+Rules:
+
+- Each axis falls back to its default if its measured range is invalid, so a
+  failed axis does not discard the others.
+- Opening the hand for several confirmation frames aborts calibration with a
+  `CANCEL`; `reset` also cancels it.
+- The normal safe-area abort is suspended during calibration because the steps
+  deliberately ask for extreme positions.
+- The profile is written atomically (temporary file + `os.replace`) to
+  `tools/gesture_control/calibration.json`. That path is gitignored, together
+  with `calibration.local.json`; personal calibration data must never be
+  committed.
+- A missing or corrupt profile silently loads defaults and the service reports
+  it.
+
+Defaults are deliberately conservative: depth ratio 0.74, vertical
+−0.35..0.65, lateral ±0.55.
+
+## 6. Python modules
 
 | File | Responsibility |
 |---|---|
-| `config.py` | Frozen `GestureConfig` defaults, landmark constants, allowed origins, model path/URL. |
-| `gesture_core.py` | Pure recognition state machine, calibration, power/steering math, snapshots/events, legacy event log. No camera or I/O. |
-| `vision.py` | Lazy MediaPipe/OpenCV adapter: build recognizer, open camera, mirror frames, VIDEO timestamps, extract detection. Typed `VisionUnavailableError`/`CameraUnavailableError`. |
-| `gesture_service.py` | `VisionWorker` thread + `GestureService` WebSocket server, origin/client checks, broadcast loop, CLI. |
-| `protocol.py` | Protocol v1 message builders, JSON encoding, inbound command parser, sanitisation. |
-| `download_model.py` | Atomic model download (`.part` → rename), content-length check, SHA-256 display/optional verification. |
-| `gesture_test.py` | Optional live lab/preview built on `gesture_core` and `vision`; `--selftest` runs the unittest discovery without a camera. |
-| `tests/` | Deterministic stdlib `unittest` suites for core, protocol, and service. |
+| `config.py` | Frozen `GestureConfig`, landmark/chord constants, axis tuning (`CV_CONTROL_CONFIG`), origins, model/calibration paths. |
+| `gesture_core.py` | Pure state machine, robust scale, calibrated axis math, snapshots/events, performance recording. No camera or I/O. |
+| `calibration.py` | Profile model/validation, atomic load/save, timed guided session, per-axis fallback. |
+| `vision.py` | Lazy MediaPipe/OpenCV adapter: recognizer, camera, mirroring, VIDEO timestamps, detection extraction. |
+| `gesture_service.py` | `VisionWorker` thread + WebSocket server, profile load/save, calibrate/reset commands, timing, origin/client checks. |
+| `protocol.py` | Protocol v1 builders, sanitisation, inbound `reset`/`calibrate` parser. |
+| `gesture_test.py` | Live diagnostic lab with the shared core; `C` calibrates, `--selftest` runs the suite. |
+| `tests/` | Deterministic `unittest` coverage for core, calibration, protocol, and service. |
 
-The lab is a diagnostic tool only; the game uses `gesture_service.py`.
-
-## 4. Browser modules
+## 7. Browser modules
 
 | File | Responsibility |
 |---|---|
-| `src/input/gestureProtocol.ts` | Types, constants, strict parser, reset serialisation. |
-| `src/input/GestureInputClient.ts` | One WebSocket: handshake, sequence, timeouts, reconnect, status/error callbacks, reset. |
-| `src/input/GestureInputAdapter.ts` | Converts validated messages into begin/update/release/cancel calls with safety suppression. |
-| `src/input/gestureMapping.ts` | Normalised power/steering → slingshot draw offset (world units). |
+| `src/input/gestureProtocol.ts` | Types, constants, strict parser, reset/calibrate commands. |
+| `src/input/GestureInputClient.ts` | One WebSocket: handshake, sequence, timeout, reconnect, reset/calibrate. |
+| `src/input/GestureInputAdapter.ts` | begin/update/release/cancel gating and telemetry. |
+| `src/input/gestureMapping.ts` | Power/pitch/yaw → exact 3D direction, speed, velocity, pouch offset. |
+| `src/gameplay/CVAimConfig.ts` | Pitch 0–30°, yaw ±18° limits shared by mapping and UI. |
 | `src/input/InputModeManager.ts` | Observable `pointer`/`gesture` mode. |
-| `src/ui/InputModePanel.ts` | Mode buttons, connection dot, telemetry, calibration hint, recalibrate, error. |
-| `src/gameplay/SlingshotController.ts` | External-input API layered on the existing pointer/fire path. |
-| `src/app/GameApp.ts` | Wiring and lifecycle cancellation points. |
+| `src/ui/InputModePanel.ts` | Mode, connection, telemetry, power/pitch/yaw, calibration, debug. |
+| `src/gameplay/SlingshotController.ts` | External-input API; gesture launch uses the explicit aim velocity. |
+| `src/gameplay/TrajectoryPreview.ts` | Existing 3D sampler: same start, velocity, gravity, and dt. |
+| `src/app/GameApp.ts` | Wiring, calibration command, lifecycle cancellation. |
 
-## 5. Recognition pipeline
+## 8. Recognition and gesture state machine
 
-- Camera frames are read at the device rate (target 640×480), mirrored
-  horizontally, and passed to MediaPipe Tasks Gesture Recognizer in VIDEO mode
-  with monotonic timestamps. Mirrored coordinates are used consistently for
-  everything downstream, so the visual preview matches the measured data.
-- Classification uses only `Open_Palm` and `Closed_Fist`. Other categories do
-  not advance the state machine.
-- Confidence defaults: detection/presence/tracking 0.6; score threshold 0.65.
-  A stable gesture requires 4 of the last 5 matching frames.
-- **Palm center** uses landmarks `(0, 5, 9, 13, 17)` only, not all 21. This keeps
-  aim stable when fingers extend for release; the full-landmark mean jumps.
-- **Palm span** is the pixel distance between landmarks 5 and 17. Shrink of this
-  span relative to the fist-engage baseline is the power proxy. It is an
-  appearance estimate, not depth.
-- Center and span are smoothed with EMA α = 0.25. Power uses the smoothed span;
-  release uses the **peak power of the pull** plus the **latest steering**, so
-  opening the hand cannot erase the shot strength or snap the aim.
-- Tracking loss for 0.20 s, entering the outer 3 % frame border, or a reset
-  cancels the pull. After any cancellation, a stable open palm must be shown
-  again before a new fist can start a pull.
-
-## 6. Gesture state machine
+- Frames are mirrored once, then used consistently for preview and math.
+- Only `Open_Palm` and `Closed_Fist` advance the machine; other classes are
+  ignored.
+- A stable gesture requires 4 of the last 5 matching frames.
+- **Palm centre** uses `(0, 5, 9, 13, 17)` only, so finger extension does not
+  move the aim.
+- Tracking loss for 0.20 s, entering the outer 3 % border (normal pulls only),
+  or a reset cancels the pull.
+- Aim and power are updated only while the fist is held. Opening the hand for
+  release freezes the most recent aim and peak power.
 
 | State | Meaning | Exit |
 |---|---|---|
-| `WAIT_FOR_OPEN_PALM` | Startup and recovery. A fist here cannot begin a pull. | Stable open palm, centered → `IDLE` |
-| `IDLE` | Ready, power 0. | Stable closed fist → `PULLING` (captures anchor + baseline span) |
-| `PULLING` | Fist held; pull sets power, sideways offset sets steering. | 3 consecutive valid open-palm frames → release check; loss/edge/reset → `CANCEL` |
-| `RELEASE` | 1 s display of the emitted values. | → `IDLE` (a new pull needs a fresh stable fist) |
+| `WAIT_FOR_OPEN_PALM` | Startup/recovery; a fist cannot start | Stable centred open palm → `IDLE` |
+| `IDLE` | Ready, power 0 | Stable closed fist → `PULLING` (captures anchor + baseline) |
+| `PULLING` | Fist held; calibrated axes update | 3 open-palm frames → release check; loss/edge/reset → cancel |
+| `RELEASE` | 1 s display of the emitted values | → `IDLE` |
 
 Release rules:
 
 - A release is emitted at most once per pull.
-- If peak power is below `min_release_power = 0.20`, the pull returns to `IDLE`
-  without an event. 0.20 maps to a 0.48 m draw, which clears the game's
-  `minDraw` of 0.45 m.
-- Only a release can become a shot. Cancellation never emits a release.
+- Peak power below `min_release_power = 0.20` returns to `IDLE` with no event.
+  That maps to 0.48 m of draw, clearing the game's 0.45 m `minDraw`.
+- Only a valid release can become a shot. `CANCEL` is never converted to
+  `RELEASE` by the processor, adapter, controller, or service.
 
-## 7. Calibration math
+## 9. Axis math
 
-With `initial_span` captured when the fist engages:
-
-```text
-shrink      = 1 - current_span / initial_span
-power       = clamp((shrink - 0.04) / (0.25 - 0.04), 0, 1)       # EMA smoothed
-dx_norm     = (palm_x - anchor_x) / initial_span
-steering_x  = 0 inside deadzone 0.12; otherwise clamp(dx_norm / 0.9, -1, 1)
-```
-
-- Neutral steering is `0` at the anchor. Left of the anchor is negative (aim
-  left), right is positive (aim right). The original lab's default rightward
-  aim was intentionally removed because the game needs a neutral centre.
-- Baseline spans outside 40–500 px are rejected rather than divided by;
-  calibration reports a message instead of producing garbage.
-- Vertical aim is disabled by default. `steeringY` exists in protocol v1 but
-  is 0 unless explicitly enabled in Python; the game maps it only if non-zero.
-
-## 8. Mapping to the slingshot
-
-`mapGestureToOffset()` converts service output into the same draw volume the
-pointer uses:
+With `baseline` captured at engage, `ratio = smoothed_scale / baseline`, and
+`e` = elevation:
 
 ```text
-back = clamp(power, 0, 1) * 2.4              # maxDraw
-x    = -back                                  # +X is the firing direction
-z    = clamp(steeringX, -1, 1) * 0.5          # maxLateral
-y    = steeringY >= 0
-       ? -steeringY * 0.95                    # pull down => aim up
-       : -steeringY * 0.70                    # down limit is smaller
+max_shrink   = 1 - profile.depth_min_ratio
+power_shrink = clamp(1 - ratio, 0, 1)
+power_raw    = clamp((power_shrink - power_deadzone) /
+                     (max_shrink - power_deadzone), 0, 1)
+power        = EMA(power_raw, power_smoothing)
+
+dx =  (center_x - anchor_x) * frame_width  / baseline   # + = player right
+dy =  (anchor_y - center_y) * frame_height / baseline   # + = up
+
+elevation = clamp((dy - vertical_low) /
+                  (vertical_high - vertical_low), 0, 1)  # after deadzone
+steeringY = 2 * elevation - 1
+
+steeringX = +|dx| / |lateral_left|   when dx < 0          # hand left
+steeringX = -|dx| / lateral_right    when dx > 0          # hand right
 ```
 
-The controller then applies the existing clamps (back 0–2.4, vertical
-−0.95..0.7, lateral ±0.5, 55° pitch / 18° yaw cone, `maxDraw` magnitude). The
-same `drawRatio` drives speed (10–40 m/s) and the trajectory preview. Gesture
-mode therefore shares the exact launch path, ammo consumption, reload, HUD
-power meter, and physics with pointer mode.
+`steeringX/Y` are EMA-smoothed after deadzones. Tuning: power deadzone 0.04,
+power smoothing 0.25; pitch deadzone 0.05, smoothing 0.20; yaw deadzone 0.08,
+smoothing 0.20. The neutral positions are defined by the calibrated profile,
+not hardcoded pixel offsets.
 
-## 9. Safety invariants
+## 10. Mapping to the slingshot
+
+`mapGestureToAim(power, steeringX, steeringY)` is pure and clamped:
+
+```text
+pitchDeg = 0 + (steeringY + 1) / 2 * 30
+yawDeg   = steeringX * 18
+direction = (cos(pitch)cos(yaw), sin(pitch), cos(pitch)sin(yaw))
+speed     = 10 + power * 30                             # m/s
+velocity  = direction * speed
+back      = power * 2.4                                 # maxDraw
+offset    = -direction * back                           # visual pouch
+```
+
+- World forward is +X, up is +Y, shooter right is +Z.
+- `steeringX = +1` yaws toward +Z. Because the Python sign conversion happens
+  once, hand-left produces a right-aimed shot with no double mirroring.
+- The pouch/bands are offset **opposite** the launch direction, so the visual
+  draw agrees with the actual shot even at high pitch or yaw.
+- On release the controller uses `gestureAim.velocity` directly, not a
+  velocity inferred from the projected pouch offset. The shot therefore
+  matches the preview exactly.
+- The intended draw length `power * maxDraw` (not the 3D offset length) is used
+  for the `minDraw` check, so a steep arc cannot shrink the effective draw.
+- Firing still calls `endAim(true)` → `fire()`, so ammo, reload, scoring, HUD,
+  and Rapier bodies are shared with pointer input.
+- `TrajectoryPreview` samples the same start position, launch velocity, gravity,
+  and fixed physics timestep, and is updated on every power/pitch/yaw change.
+
+## 11. Safety invariants
 
 Three independent gates must agree before a gesture shot can happen:
 
-1. **Python** emits `release` only after a valid open-palm confirmation,
-   peak power ≥ 0.20, and only once per pull.
-2. **Browser adapter** forwards `release` only while it owns an active draw that
-   began from a `PULLING` state. A cancel, disconnect, mode/camera/level change,
-   blur, or hidden tab sets a suppression latch; only a non-`PULLING` state
-   clears it.
-3. **Slingshot controller** still checks external mode, `canAim`, ammo, draw
-   distance, level status, and camera transition. A gesture release calls
-   `endAim(true)`, so there is no separate firing path.
+1. **Python** emits `release` only after open-palm confirmation, peak power
+   ≥ 0.20, and once per pull. Calibration completion and every abort emit
+   `CANCEL`.
+2. **Browser adapter** forwards `release` only while it owns an active draw
+   that began from `PULLING`. Cancel/disconnect/mode/camera/level/blur/hidden
+   sets a suppression latch; only a non-`PULLING` frame clears it.
+3. **Controller** still checks external mode, `canAim`, ammo, level status, and
+   camera transition; the draw must be ≥ 0.45 m. There is no separate firing
+   path.
 
 Consequences:
 
-- A lost hand, a stale release after cancel, or a state frame alone can never
-  launch.
+- A lost hand, a stale release after cancel, an empty magazine, a resolving
+  level, or a state frame alone can never launch.
 - Switching input mode, camera, or level cancels the draw without spending ammo.
-- The service requests a recognizer reset whenever the last browser disconnects,
-  so the camera thread cannot keep a stale pull alive.
+- The service resets the recognizer when the last browser disconnects.
 
-## 10. Protocol v1
+## 12. Protocol v1
 
-Transport: a single WebSocket at `ws://127.0.0.1:8765`, JSON text frames,
-compression disabled, one browser client at a time. The server sends `hello`
-immediately after accept, then `state` at 20 Hz. `release`/`cancel`/`status`
-events are sent before the next state frame. `seq` starts at 1 per session and
-increases monotonically.
+Transport: one WebSocket at `ws://127.0.0.1:8765`, JSON text, compression
+disabled, one browser client. The server sends `hello` on accept and `state` at
+20 Hz; `release`/`cancel`/`status` precede the next state frame. `seq` starts at
+1 per session.
 
 ### Server → browser
 
 | Type | Fields |
 |---|---|
-| `hello` | `version`, `type`, `service` (`monkey-sling-gesture`), `cameraIndex`, `mirrored` |
+| `hello` | `version`, `type`, `service`, `cameraIndex`, `mirrored` |
 | `state` | `seq`, `phase`, `handPresent`, `gesture`, `confidence`, `power`, `steeringX`, `steeringY`, `calibrated`, `baselineSpan`, `centered`, `calibrationMessage` |
 | `release` | `seq`, `power`, `steeringX`, `steeringY` |
 | `cancel` | `seq`, `reason` |
 | `status` | `seq`, `level` (`info`/`error`), `message` |
 
-All messages carry `version: 1` and `type`. Numeric fields are finite and
-range-checked by the browser (`confidence/power` 0–1, steering −1–1,
-`baselineSpan` positive or null). Non-finite values are sanitised in Python
-before sending.
+Optional `state` diagnostics (older servers may omit them): `calibrating`,
+`calibrationStep`, `depthRatio`, `elevation`, `lateral`, `fps`,
+`processingMs`. The browser validates optional values when present and applies
+defaults otherwise.
 
 ### Browser → server
 
-Only `{"version":1,"type":"reset"}` is accepted. It has no arguments. Anything
-else (oversized frame, invalid UTF-8/JSON, wrong version, unknown command)
-closes the connection with policy violation **1008**. A second client replaces
-the first with **1013** (try again later). Inbound frames are limited to 4096
-bytes; the browser rejects outbound frames over 16,384 characters.
+- `{"version":1,"type":"reset"}` — cancel any pull and reset recognition.
+- `{"version":1,"type":"calibrate"}` — start guided calibration (refused by the
+  processor if disabled; it cancels any active pull first).
 
-### Handshake, sequence, and reconnect
+Anything else (oversized frame, invalid UTF-8/JSON, wrong version, unknown
+command) closes with **1008**. A second client replaces the first with **1013**.
+Inbound frames are capped at 4096 bytes; the browser rejects outbound
+structures over 16,384 characters.
 
-- The browser marks itself connected only after a valid `hello` with the
-  expected service name; a 4 s handshake timeout closes and retries.
-- A missing hello, duplicate hello (non-fatal), state before hello (fatal),
-  binary frame (fatal), malformed frame (fatal), unsupported version (fatal), or
-  wrong service name (fatal) is reported to the panel. Fatal protocol errors
-  stop automatic reconnects and detach the socket; toggling the mode retries.
-- Stale/duplicate `seq` values are ignored as non-fatal errors.
-- Unexpected close while gesture mode is wanted triggers a reconnect after
-  2 s; every reconnect expects a fresh hello and resets the sequence baseline.
+### Handshake and reconnect
+
+- The browser is connected only after a valid hello with
+  `service === "monkey-sling-gesture"`; a 4 s timeout closes and retries.
+- Missing hello, state before hello, binary frames, malformed frames, wrong
+  version, and wrong service name are fatal and stop automatic reconnects.
+  Duplicate hello and stale/duplicate `seq` are non-fatal.
+- Unexpected close while gesture mode is wanted reconnects after 2 s; each
+  hello resets the sequence baseline.
 
 ### Origin and network policy
 
-The service binds loopback and refuses non-loopback hosts. Default allowed
-origins are Vite dev/preview on `127.0.0.1`/`localhost` ports 5173 and 4173;
-`MONKEY_SLING_CV_ORIGINS` (comma-separated) replaces them. A disallowed origin
-is closed with **1008**. No authentication token exists because the service is
-loopback-only and accepts only `reset`; this is a local developer tool, not a
-network service.
+Loopback binding only. Default allowed origins are Vite dev/preview on
+`127.0.0.1`/`localhost` ports 5173 and 4173; `MONKEY_SLING_CV_ORIGINS`
+(comma-separated) replaces them. Disallowed origins receive **1008**. There is
+no auth token because the service is a local, loopback-only developer tool.
 
-## 11. Lifecycle cancellation matrix
+## 13. Lifecycle cancellation matrix
 
 | Event | Adapter | Client | Controller |
 |---|---|---|---|
-| Pointer mode selected | `cancelActive()` | `disconnect()` | external input off, cancels gesture aim |
-| Gesture mode selected | stays idle | `connect()` | external input on; a stale pointer draw ends |
+| Pointer mode selected | `cancelActive()` | `disconnect()` | external input off; cancels gesture aim |
+| Gesture mode selected | idle | `connect()` | external input on; stale pointer draw ends |
 | Camera button | `cancelActive()` | `sendReset()` | `cancelAim()` |
-| Level load / restart / next | `cancelActive()` | `sendReset()` | old slingshot disposed |
-| Victory / defeat / resolving | `cancelActive()` | `sendReset()` | `cancelAim()` |
+| Level load/restart/next | `cancelActive()` | `sendReset()` | old slingshot disposed |
+| Victory/defeat/resolving | `cancelActive()` | `sendReset()` | `cancelAim()` |
 | Recalibrate | `cancelActive()` | `sendReset()` | gesture aim cancelled |
-| Window blur | `cancelActive()` | `sendReset()` | gesture aim cancelled |
-| Tab hidden | `cancelActive()` | `sendReset()` | gesture aim cancelled |
-| Client status ≠ connected | `cancelActive()` | reconnect logic | next begin refused or cancelled |
-| Last browser disconnects | – | – | Python worker reset |
+| Calibrate 3-axis | `cancelActive()` | `sendCalibrate()` | cancel; no shot |
+| Window blur / tab hidden | `cancelActive()` | `sendReset()` | gesture aim cancelled |
+| Status ≠ connected | `cancelActive()` | reconnect logic | next begin refused |
+| Last browser disconnect | – | – | Python worker reset |
 
-## 12. UI and calibration UX
+## 14. UI and diagnostics
 
-`InputModePanel` is a compact glass panel matching the HUD:
+`InputModePanel` matches the glass HUD and shows:
 
 - **Mouse / Touch** and **Hand Gesture** mode buttons with `aria-pressed`.
-- Connection dot and label: Off, Connecting…, Connected, Not running,
-  Connection error, Protocol error. After hello it shows `Camera N · live`.
-- Phase (Waiting/Ready/Pulling/Released, plus "(paused)" when suppressed), hand
-  and confidence, power meter, steering bar (Left/Centre/Right), calibration
-  hint, Recalibrate (enabled only in gesture mode while connected), and an error
-  line.
-- Server strings are written with `textContent`; the panel uses static HTML and
-  no user-derived markup.
-- Pointer mode hides telemetry, meter, aim, recalibrate, and errors.
+- Connection dot/label (Off, Connecting…, Connected, Not running, connection
+  error, protocol error), upgraded to `Camera N · live` after hello.
+- Phase, hand/confidence, power meter, lateral Centre/Left/Right bar, pitch
+  meter, and the server calibration prompt.
+- Calibration step and progress while calibrating.
+- **Calibrate 3-axis** and **Recalibrate** buttons, enabled only in gesture
+  mode (Calibrate while connected).
+- Error line; server strings are assigned with `textContent`.
 
-Calibration is simply showing an open palm and then a fist; the baseline span
-is captured at fist engage. Recalibrate cancels the current pull and resets the
-recognizer state. A failed baseline reports a hint and refuses the pull.
+`?cvDebug=1` adds a raw debug block (depth ratio, elevation, lateral, FPS,
+processing time) outside the normal UI. The Python lab (`gesture_test.py`) shows
+the same values, plus pitch/yaw in degrees and the active calibration step;
+`C` starts calibration and saves the profile locally.
 
-## 13. Performance and resource behaviour
+## 15. Performance
 
-- Camera and MediaPipe run on one worker thread; the asyncio server only
-  serialises snapshots at 20 Hz. No image data crosses the protocol.
-- The browser parses at most 20 state frames/s and does no per-frame work in the
-  game loop; telemetry updates are DOM text/style writes.
-- The worker closes the camera and recognizer on stop, bounds consecutive read
-  failures, and exits with an error instead of spinning.
-- The client clears timers on disconnect/dispose; the adapter and panel clear
-  listeners; GameApp nulls and disposes every CV object in `stop()`.
+- Camera and MediaPipe run on one worker thread; the asyncio server serialises
+  snapshots at 20 Hz. No image data crosses the protocol.
+- The service measures recognition-loop FPS and processing milliseconds and
+  exposes them as optional state fields for diagnosis; no artificial latency is
+  introduced by the browser.
+- The browser parses at most 20 frames/s and only performs DOM text/style
+  writes; it does no per-frame image work.
+- The worker closes the camera/recognizer on stop and bounds read failures.
 - Gesture state never feeds the fixed-step physics update; it only moves the
-  same pouch offset pointer input moves.
+  same pouch offset and launch velocity pointer input uses.
+- Calibration/smoothing constants live in `CV_CONTROL_CONFIG` (Python) and
+  `CVAimConfig` (browser); keep them in sync.
 
-## 14. Privacy and security
+## 16. Verification and limitations
 
-- Frames stay in the Python process. Only hand landmarks and derived scalars
-  are processed; no images are stored or transmitted.
-- The service is loopback-only and origin-checked, accepts only `reset`, caps
-  frame size, and disables compression.
-- The browser validates every field before use and uses a fatal-error path for
-  anything structurally wrong, preventing malformed data from reaching gameplay.
-- Model binaries are gitignored; the downloader supports SHA-256 verification
-  (the shipped model is reported with its hash).
+Automated evidence (2026-12-05):
 
-## 15. Limitations and extension points
+- Python: 61 `unittest` tests pass, including axis independence, guided
+  calibration completion/fallback, profile validation/atomic persistence,
+  protocol fields, service commands, and safety.
+- TypeScript: 46 Vitest tests pass, including `mapGestureToAim` direction
+  signs, speed/aim independence, clamping, protocol optional fields,
+  reset/calibrate gating, adapter telemetry, and end-to-end
+  release/cancel/suppression.
+- `npm run build` passes (tsc + Vite, 95 modules; chunk-size advisory only).
+- No webcam exists in this automated environment, so no human three-axis
+  interaction or real-profile calibration was performed. That acceptance is
+  recorded as outstanding, not as verified.
 
 Known limitations:
 
-- Palm-span power is orientation-sensitive and must be calibrated per user,
-  camera distance, and lighting.
-- One hand, one user, one browser client. No identity or anti-spoofing.
-- Actual human-gesture launch has not yet been performed in the automated
-  validation; the deterministic scripted stream and the real camera stream were
-  verified separately (see the integration report).
-- Only Windows + Chrome headless was exercised. macOS/Linux and other browsers
-  are expected to work but are untested.
-- Vertical aim is implemented in the protocol/mapping but disabled in the
-  recognizer.
+- Relative palm-size depth is sensitive to hand orientation, lighting, camera
+  distance, and hand shape. Calibrate per user and camera position.
+- Rapid in/out motion is smoothed; power follows with a short lag by design.
+- Guided calibration assumes a cooperative user holding the fist through each
+  timed step; there is no automatic quality score beyond range validation.
+- One hand, one user, one browser client; no identity or anti-spoofing.
+- MediaPipe landmark `z` is not used as absolute depth.
+- Only Windows + mediapipe 1.1.1 was exercised; macOS/Linux and other browsers
+  are expected to work but remain untested.
 
 Extension points:
 
-- Enable vertical steering in `GestureConfig` and verify the game's pitch cone.
-- Add new protocol messages only by bumping `PROTOCOL_VERSION` on both sides.
 - Add a different recognizer behind `vision.py` without touching the state
   machine or protocol.
-- Replace the pointer/gesture selector with additional input sources via
-  `InputModeManager`.
+- Add protocol messages only by bumping the version on both sides.
+- Extend calibration with additional quality checks while keeping the
+  dimensionless profile format.

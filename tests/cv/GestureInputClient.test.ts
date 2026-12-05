@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GestureInputClient } from '../../src/input/GestureInputClient';
 import type { GestureConnectionStatus } from '../../src/input/GestureInputClient';
 import type { GestureServerMessage } from '../../src/input/gestureProtocol';
-import { buildGestureResetMessage } from '../../src/input/gestureProtocol';
+import {
+  buildGestureCalibrateMessage,
+  buildGestureResetMessage,
+} from '../../src/input/gestureProtocol';
 import { FakeWebSocket, hello, release, socketFactory, state } from './fixtures';
 
 function setup(options: {
@@ -132,6 +135,27 @@ describe('GestureInputClient', () => {
 
     client.disconnect();
     expect(client.sendReset()).toBe(false);
+  });
+
+  it('sends calibrate only after the handshake on an open socket', () => {
+    const { client, sockets } = setup({ autoReconnect: false });
+
+    client.connect();
+    expect(client.sendCalibrate()).toBe(false);
+
+    sockets[0].open();
+    expect(client.sendCalibrate()).toBe(false);
+
+    sockets[0].receive(JSON.stringify(hello()));
+    expect(client.sendCalibrate()).toBe(true);
+    expect(client.sendCalibrate()).toBe(true);
+    expect(sockets[0].sent).toEqual([
+      buildGestureCalibrateMessage(),
+      buildGestureCalibrateMessage(),
+    ]);
+
+    sockets[0].close();
+    expect(client.sendCalibrate()).toBe(false);
   });
 
   it('closes the handshake window and retries when hello never arrives', () => {

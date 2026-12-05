@@ -1,8 +1,10 @@
 """Versioned localhost WebSocket protocol (v1).
 
 Server -> browser messages are JSON objects with a protocol version and type.
-Only `reset` is accepted from the browser; it has no arguments, so a malicious
-page cannot inject commands, files, or camera settings.
+Only `reset` and `calibrate` are accepted from the browser; neither takes
+arguments, so a malicious page cannot inject commands, files, or camera
+settings. The added diagnostic fields and the `calibrate` command are
+backwards-compatible with the original v1 clients.
 """
 
 from __future__ import annotations
@@ -76,6 +78,13 @@ def state_message(seq: int, snapshot: GestureSnapshot) -> dict:
         "baselineSpan": round(_finite(baseline), 1) if baseline else None,
         "centered": bool(snapshot.centered),
         "calibrationMessage": str(snapshot.calibration_message)[:MAX_REASON_LENGTH],
+        "calibrating": bool(snapshot.calibrating),
+        "calibrationStep": str(snapshot.calibration_step)[:40],
+        "depthRatio": round(_finite(snapshot.depth_ratio, 1.0), 3),
+        "elevation": round(_clamp(_finite(snapshot.elevation), 0.0, 1.0), 3),
+        "lateral": _rounded(_finite(snapshot.lateral)),
+        "fps": round(max(0.0, _finite(snapshot.fps)), 1),
+        "processingMs": round(max(0.0, _finite(snapshot.processing_ms)), 1),
     }
 
 
@@ -117,7 +126,7 @@ def encode(message: dict) -> str:
 
 
 def parse_client_message(raw: str | bytes, max_bytes: int) -> dict:
-    """Validate a browser frame and return exactly `{"type": "reset"}`."""
+    """Validate a browser frame and return `{"type": "reset"|"calibrate"}`."""
     if isinstance(raw, bytes):
         if len(raw) > max_bytes:
             raise ProtocolError("message too large")
@@ -139,6 +148,7 @@ def parse_client_message(raw: str | bytes, max_bytes: int) -> dict:
     version = payload.get("version")
     if isinstance(version, bool) or version != PROTOCOL_VERSION:
         raise ProtocolError("unsupported protocol version")
-    if payload.get("type") != "reset":
+    command = payload.get("type")
+    if command not in ("reset", "calibrate"):
         raise ProtocolError("unsupported command")
-    return {"type": "reset"}
+    return {"type": command}

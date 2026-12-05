@@ -34,6 +34,13 @@ export function state(
     baselineSpan: 150,
     centered: true,
     calibrationMessage: 'Pull the fist toward you',
+    calibrating: false,
+    calibrationStep: '',
+    depthRatio: 1.1,
+    elevation: 0.5,
+    lateral: 0,
+    fps: 30,
+    processingMs: 12,
     ...overrides,
   };
 }
@@ -42,6 +49,7 @@ export function release(
   seq: number,
   power = 0.8,
   steeringX = 0.2,
+  steeringY = 0,
 ): GestureReleaseMessage {
   return {
     version: 1,
@@ -49,7 +57,7 @@ export function release(
     seq,
     power,
     steeringX,
-    steeringY: 0,
+    steeringY,
   };
 }
 

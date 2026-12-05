@@ -54,6 +54,8 @@ class OutboundMessageTests(unittest.TestCase):
             "version", "type", "seq", "phase", "handPresent", "gesture",
             "confidence", "power", "steeringX", "steeringY", "calibrated",
             "baselineSpan", "centered", "calibrationMessage",
+            "calibrating", "calibrationStep", "depthRatio", "elevation",
+            "lateral", "fps", "processingMs",
         }
         self.assertEqual(set(message), expected)
         self.assertEqual(message["type"], "state")
@@ -62,6 +64,34 @@ class OutboundMessageTests(unittest.TestCase):
         self.assertEqual(message["gesture"], CLOSED_FIST)
         self.assertAlmostEqual(message["power"], 0.75)
         self.assertAlmostEqual(message["steeringX"], -0.4)
+        self.assertFalse(message["calibrating"])
+        self.assertEqual(message["calibrationStep"], "")
+        self.assertEqual(message["depthRatio"], 1.0)
+        self.assertEqual(message["elevation"], 0.0)
+        self.assertEqual(message["lateral"], 0.0)
+        self.assertEqual(message["fps"], 0.0)
+        self.assertEqual(message["processingMs"], 0.0)
+
+    def test_state_message_reports_calibration_and_timing(self) -> None:
+        message = state_message(
+            8,
+            snapshot(
+                calibrating=True,
+                calibration_step="VERTICAL",
+                depth_ratio=0.68,
+                elevation=0.72,
+                lateral=-0.31,
+                fps=29.97,
+                processing_ms=11.24,
+            ),
+        )
+        self.assertTrue(message["calibrating"])
+        self.assertEqual(message["calibrationStep"], "VERTICAL")
+        self.assertAlmostEqual(message["depthRatio"], 0.68)
+        self.assertAlmostEqual(message["elevation"], 0.72)
+        self.assertAlmostEqual(message["lateral"], -0.31)
+        self.assertAlmostEqual(message["fps"], 30.0)
+        self.assertAlmostEqual(message["processingMs"], 11.2)
 
     def test_state_message_sanitizes_invalid_values(self) -> None:
         message = state_message(
@@ -74,6 +104,12 @@ class OutboundMessageTests(unittest.TestCase):
                 steering_x=-9,
                 steering_y=math.inf,
                 baseline_span=0,
+                calibration_step="x" * 80,
+                depth_ratio=float("inf"),
+                elevation=-5,
+                lateral=math.nan,
+                fps=float("nan"),
+                processing_ms=-3,
             ),
         )
         self.assertEqual(message["phase"], WAIT_FOR_OPEN_PALM)
@@ -83,6 +119,12 @@ class OutboundMessageTests(unittest.TestCase):
         self.assertEqual(message["steeringX"], -1.0)
         self.assertEqual(message["steeringY"], 0.0)
         self.assertIsNone(message["baselineSpan"])
+        self.assertEqual(message["depthRatio"], 1.0)
+        self.assertEqual(message["elevation"], 0.0)
+        self.assertEqual(message["lateral"], 0.0)
+        self.assertEqual(message["fps"], 0.0)
+        self.assertEqual(message["processingMs"], 0.0)
+        self.assertLessEqual(len(message["calibrationStep"]), 40)
 
     def test_idle_state_reports_no_live_calibration(self) -> None:
         message = state_message(
@@ -121,6 +163,14 @@ class InboundMessageTests(unittest.TestCase):
         raw = json.dumps({"version": 1, "type": "reset"})
         self.assertEqual(parse_client_message(raw, 4096), {"type": "reset"})
         self.assertEqual(parse_client_message(raw.encode(), 4096), {"type": "reset"})
+
+    def test_accepts_calibrate(self) -> None:
+        raw = json.dumps({"version": 1, "type": "calibrate"})
+        self.assertEqual(parse_client_message(raw, 4096), {"type": "calibrate"})
+        # Extra arguments are ignored, exactly like reset; the service never
+        # accepts paths or tuning from the page.
+        raw = json.dumps({"version": 1, "type": "calibrate", "file": "x"})
+        self.assertEqual(parse_client_message(raw, 4096), {"type": "calibrate"})
 
     def test_rejects_wrong_version(self) -> None:
         with self.assertRaises(ProtocolError):

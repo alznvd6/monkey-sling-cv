@@ -20,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Protocol
 
+from calibration import CalibrationProfile, load_profile, save_profile
 from config import (
     DEFAULT_MODEL_PATH,
     GestureConfig,
@@ -69,6 +70,8 @@ class GestureWorker(Protocol):
 
     def request_reset(self) -> None: ...
 
+    def request_calibrate(self) -> None: ...
+
     def stop(self) -> None: ...
 
     def join(self, timeout: float | None = None) -> None: ...
@@ -82,10 +85,14 @@ class VisionWorker(threading.Thread):
         self.config = config
         self.model_path = model_path
         self.error: str | None = None
-        self._processor = GestureProcessor(config)
+        self._profile: CalibrationProfile | None = load_profile(
+            Path(config.calibration_path)
+        )
+        self._processor = GestureProcessor(config, self._profile)
         self._ready = threading.Event()
         self._stop = threading.Event()
         self._reset = threading.Event()
+        self._calibrate = threading.Event()
         self._snapshot_sink: SnapshotSink = lambda snapshot: None
         self._event_sink: EventSink = lambda event: None
         self._status_sink: StatusSink = lambda level, message: None
@@ -109,6 +116,9 @@ class VisionWorker(threading.Thread):
     def request_reset(self) -> None:
         self._reset.set()
 
+    def request_calibrate(self) -> None:
+        self._calibrate.set()
+
     def stop(self) -> None:
         self._stop.set()
 
@@ -127,6 +137,13 @@ class VisionWorker(threading.Thread):
             recognizer = build_recognizer(self.model_path, self.config)
             self._ready.set()
             self._status_sink("info", "Camera and gesture model ready")
+            if self._profile is not None:
+                self._status_sink(
+                    "info",
+                    "Loaded saved three-axis calibration"
+                    if self._profile.measured
+                    else "Loaded calibration file (unmeasured ranges)",
+                )
             self._loop(capture, recognizer)
         except (CameraUnavailableError, VisionUnavailableError) as exc:
             self.error = str(exc)
@@ -151,11 +168,16 @@ class VisionWorker(threading.Thread):
 
         failures = 0
         last_timestamp = 0
+        last_frame_at = time.monotonic()
+        fps = 0.0
         while not self._stop.is_set():
             now = time.monotonic()
             if self._reset.is_set():
                 self._reset.clear()
                 self._publish(self._processor.reset(now))
+            if self._calibrate.is_set():
+                self._calibrate.clear()
+                self._publish(self._processor.start_calibration(now))
 
             ok, frame = capture.read()
             if not ok:
@@ -166,6 +188,13 @@ class VisionWorker(threading.Thread):
                 continue
             failures = 0
 
+            frame_at = time.monotonic()
+            interval = frame_at - last_frame_at
+            last_frame_at = frame_at
+            if interval > 0:
+                fps = fps + 0.2 * (1.0 / interval - fps) if fps else 1.0 / interval
+
+            started = time.perf_counter()
             frame = cv2.flip(frame, 1)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             timestamp = max(last_timestamp + 1, int(time.monotonic() * 1000))
@@ -180,19 +209,39 @@ class VisionWorker(threading.Thread):
                 frame.shape[0],
                 time.monotonic(),
             )
+            processing_ms = (time.perf_counter() - started) * 1000.0
+            self._processor.record_performance(fps, processing_ms)
             self._publish(events)
 
     def _publish(self, events: list[GestureEvent]) -> None:
+        # Persist a completed guided calibration before reporting its result so
+        # the next pull already uses the measured ranges.
+        measured = self._processor.consume_calibration_result()
+        if measured is not None:
+            if save_profile(Path(self.config.calibration_path), measured):
+                self._status_sink(
+                    "info",
+                    "Three-axis calibration saved to "
+                    f"{Path(self.config.calibration_path).name}",
+                )
+            else:
+                self._status_sink(
+                    "error",
+                    "Could not save calibration; using it for this session only",
+                )
+            self._processor.set_profile(measured)
+
         # Store state before events so a broadcaster that drains events first
         # still reports the post-release/cancel phase in the same tick.
         self._snapshot_sink(self._processor.snapshot())
         for event in events:
             self._event_sink(event)
             LOGGER.info(
-                "%s power=%.3f steeringX=%.3f reason=%s",
+                "%s power=%.3f steeringX=%.3f steeringY=%.3f reason=%s",
                 event.event,
                 event.power,
                 event.steering_x,
+                event.steering_y,
                 event.reason,
             )
 
@@ -341,6 +390,9 @@ class GestureService:
                 if command["type"] == "reset":
                     self._worker.request_reset()
                     LOGGER.info("recalibration requested by browser")
+                elif command["type"] == "calibrate":
+                    self._worker.request_calibrate()
+                    LOGGER.info("three-axis calibration requested by browser")
         except Exception:
             pass
         finally:
@@ -478,6 +530,7 @@ def main(argv: list[str] | None = None) -> int:
         f"  address: ws://{args.host}:{args.port}\n"
         f"  protocol: v{PROTOCOL_VERSION}\n"
         f"  origins: {', '.join(origins)}\n"
+        f"  calibration: {config.calibration_path}\n"
         "  Press Ctrl+C to stop.",
         flush=True,
     )

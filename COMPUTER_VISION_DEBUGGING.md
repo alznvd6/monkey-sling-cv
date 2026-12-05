@@ -62,19 +62,28 @@ leave the camera light on or a pull latched.
 ### Live recognition lab
 
 `python gesture_test.py` runs the same `gesture_core` state machine with a
-mirrored preview, landmarks, palm span/shrink, anchor, steering arrow, power,
-history, and a help/debug overlay. Use it to isolate recognition from the game:
+mirrored preview, landmarks, palm scale/shrink, depth ratio, pitch/yaw, anchor,
+steering arrow, power, history, calibration step, and a help/debug overlay. Use
+it to isolate recognition from the game:
 
 - No phase changes at all → camera/lighting/model, not the protocol.
-- Power barely rises on a pull → calibrate shrink per user/camera distance
-  (`MIN_SHRINK`/`MAX_SHRINK` are initial values, not universal).
+- Power stays 0 while the fist moves **toward** the camera → wrong direction.
+  Power comes from moving the fist **away** (apparent palm shrinks; depth ratio
+  falls below 1.0).
+- Power barely rises at maximum reach → run guided calibration (`C`) so
+  `depth_min_ratio` matches the user; check the palm faces the camera.
 - Aim wanders → raise the deadzone or check that fingers are not crossing the
   palm center; aim uses landmarks 0/5/9/13/17 only.
+- Aim is inverted → expected mapping is hand **left** → aim **right**
+  (+steeringX). Do not mirror in both Python and the browser.
+- Arc seems inverted → low hand = flat, high hand = high arc; check VERTICAL
+  calibration and `enable_vertical_aim`.
 - Release jumps → verify the palm opens cleanly for 3 frames; the release
-  remembers peak power and latest steering by design.
+  remembers peak power and the latest pitch/yaw by design.
 
-`R` resets the machine (an active pull becomes a cancel). `--selftest` runs the
-unit suite without a camera.
+`R` resets the machine (an active pull becomes a cancel). `C` starts guided
+calibration and saves `calibration.json` (gitignored); opening the palm or
+pressing `R` aborts it. `--selftest` runs the unit suite without a camera.
 
 ## 4. Browser diagnostics
 
@@ -88,11 +97,15 @@ __debug.gestureClient.hello            // null or { cameraIndex, mirrored, ... }
 __debug.gestureClient.lastSequence     // increases at ~20/s while live
 __debug.gestureAdapter.isActive        // adapter owns a draw
 __debug.gestureAdapter.isSuppressed    // waiting for a non-PULLING frame
-__debug.slingshot.debugInfo            // state, aiming, drawRatio, externalInput, gestureAiming
+__debug.slingshot.debugInfo            // state, aiming, drawRatio, gesturePitch/Yaw/Speed
 __debug.levelState.state / .status / .shotsUsed
 __debug.slingshot.launchedCount
 __debug.inputModePanel                 // panel instance
 ```
+
+Add `?cvDebug=1` to the page URL to reveal the panel's raw diagnostic block
+(depth ratio, elevation, lateral, FPS, processing time) outside the normal UI.
+The panel also shows the calibration step and prompt while calibrating.
 
 Console errors: `GestureInputClient` reports every parse/sequence/problem through
 `onError`; the panel shows the message. Fatal errors also detach the socket, so
@@ -117,12 +130,15 @@ If `lastSequence` advances but `isActive` stays false:
 
 The important invariants are covered by tests and can be re-checked manually:
 
-- **One pull → one launch:** pull past 20 %, open the palm. The shot count
-  increases by exactly 1; holding the palm open produces no more shots until a
-  fresh fist appears.
+- **One pull → one launch:** move the fist away past 20 %, set an arc/aim, open
+  the palm. The shot count increases by exactly 1; holding the palm open
+  produces no more shots until a fresh fist appears.
 - **Cancel → zero launches:** pull, then hide the hand, hit the frame edge,
   switch camera/level/mode, blur, or press Recalibrate. Release later; shots
   and `launchedCount` must not change.
+- **Calibration → zero launches:** press Calibrate 3-axis, complete or abort
+  the NEUTRAL/DEPTH/VERTICAL/LATERAL steps. The service emits a cancel, the
+  shot count stays unchanged, and a completed profile is applied.
 - **No state-only launches:** a stream of `PULLING` states shows the draw but
   never increments shots.
 - **Weak pull:** peak power below 0.20 returns to IDLE with no event.
@@ -132,17 +148,25 @@ Automated coverage:
 - `tests/cv/gestureIntegration.test.ts` drives the real client + adapter with a
   fake WebSocket: release = 1 launch; cancel/IDLE-then-release/duplicate seq = 0
   or 1 as expected.
-- `tools/gesture_control/tests/` covers the state machine, protocol, and
-  service, including origin/oversize/malformed/duplicate-client handling.
-- `CV_INTEGRATION_REPORT.md` records the scripted browser run (11/11) and the
-  real camera/service run (7/7).
+- `tests/cv/gestureMapping.test.ts` checks pitch/yaw direction signs, speed/aim
+  independence, clamping, unit direction, and pouch-offset agreement.
+- `tools/gesture_control/tests/` covers the state machine, axis independence,
+  guided calibration and profile persistence, protocol fields, service
+  commands, origin/oversize/malformed handling, and duplicate clients.
+- `CV_INTEGRATION_REPORT.md` records the earlier CV-1 scripted and real-camera
+  runs plus the CV-2 automated evidence; human three-axis validation remains
+  outstanding.
 
 ## 6. Common failure signatures
 
 | Observation | Likely cause | Fix |
 |---|---|---|
 | Panel `Connected`, phase always `Waiting`, hand `No hand` | Camera sees nothing usable | Lighting, palm face-on, move closer; check lab preview. |
-| Phase `Pulling`, power stays 0 | Span not shrinking (hand orientation/distance) | Pull toward the camera/body, recalibrate, adjust shrink range. |
+| Phase `Pulling`, power stays 0 | Hand moving toward the camera or palm not shrinking | Move the fist **away**; watch `depthRatio` fall; run Calibrate 3-axis. |
+| Depth ratio changes but pitch/yaw twitch | Hand rotating/drifting near the anchor | Hold the fist steadier; raise pitch/yaw deadzones; recalibrate. |
+| Hand left aims left | Mirrored sign inverted | Expected hand-left → aim-right; check the Python sign conversion and that the browser does not mirror again. |
+| High hand gives a flat shot | Vertical range not calibrated or disabled | Run VERTICAL calibration; confirm `enable_vertical_aim`. |
+| Calibration never starts | Not in gesture mode/connected, or palm not stable | Connect, show a centred open palm, then close a fist; opening aborts. |
 | `Pull cancelled: tracking lost` right after fist | Hand unstable or outside edges | Steady the fist, move inward, raise edge margin in config. |
 | Release fires but no shot | Controller refuses (empty ammo, resolving/finished level, camera transition) | Check `levelState`/`debugInfo`; wait for reload/transition. |
 | Two shots from one pull | Not reproducible in tests; check for duplicate clients | Only one browser client is allowed; close extra tabs. |
@@ -155,10 +179,15 @@ Automated coverage:
 Include:
 
 - OS, Python version, Node version, browser, camera index.
-- Service command and log tail (DEBUG), including any 1008/1013/status lines.
-- Panel status, phase, hand/confidence, power/steering, and error text.
+- Service command and log tail (DEBUG), including any 1008/1013/status lines
+  and whether a saved calibration profile was loaded.
+- Panel status, phase, hand/confidence, power, pitch/yaw, calibration step, and
+  error text; with `?cvDebug=1`, the raw depth ratio/elevation/lateral/FPS.
 - `__debug.gestureClient.status`, `.lastSequence`, `.hello`,
-  `__debug.gestureAdapter.isActive/.isSuppressed`, `levelState.shotsUsed`.
+  `__debug.gestureAdapter.isActive/.isSuppressed`, `levelState.shotsUsed`, and
+  `slingshot.debugInfo` (`gesturePitchDeg`, `gestureYawDeg`, `gestureSpeed`).
+- The calibration profile's dimensionless ranges if relevant (depth ratio,
+  vertical low/high, lateral left/right). Do not include identifying data.
 - Whether the same gesture works in `gesture_test.py`.
 - Steps from the manual checklist that passed/failed.
 

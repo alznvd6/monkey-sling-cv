@@ -1,9 +1,71 @@
 # CV Integration Report
 
-Date: 2026-12-04
+Date: 2026-12-04 (CV-1); CV-2 addendum 2026-12-05
 Repository: `D:\Projects\monkey-sling-cv` (standalone CV edition)
 Original game: `D:\Projects\monkey-sling` (read-only during this work)
 Reference lab: `D:\gesture_test` (read-only source)
+
+## 0. CV-2 addendum — calibrated three-axis control (2026-12-05)
+
+Status: **PARTIALLY COMPLETE**. Calibrated depth→power, vertical→pitch,
+lateral→yaw, guided calibration with local persistence, exact 3D launch and
+preview, protocol diagnostics, and extended tests are implemented and
+automated-verified. A live human three-axis interaction and a real-person
+calibration profile were **not** performed because this environment has no
+usable webcam; they are not claimed as verified.
+
+Implemented since CV-1:
+
+- **Python** — `calibration.py` (dimensionless profile, atomic save/load, timed
+  `NEUTRAL → DEPTH → VERTICAL → LATERAL` session, per-axis fallback), robust
+  median palm scale from multiple chords, calibrated power/pitch/yaw math with
+  engage-baseline normalisation, the `calibrate` command, profile load/save in
+  the service, and optional `calibrating/calibrationStep/depthRatio/elevation/
+  lateral/fps/processingMs` state fields.
+- **Browser** — `mapGestureToAim` builds
+  `direction = (cos p cos y, sin p, cos p sin y)`, takes speed only from power,
+  and offsets the pouch opposite that direction. `SlingshotController` fires
+  the explicit velocity through the existing `fire()` path and previews the
+  same vector. Limits: pitch 0–30°, yaw ±18°, world forward +X, up +Y, shooter
+  right +Z.
+- **Calibration sign convention** — mirrored image `+dx` is the player's right;
+  the Python conversion runs once: hand **left** → `steeringX +1` → aim **right**
+  (+Z), hand **right** → aim left. Pitch: low hand = flat, high hand = arc.
+- **UI** — pitch meter, calibration step/prompt, **Calibrate 3-axis**, and a
+  `?cvDebug=1` raw diagnostics block; the lab (`gesture_test.py`) gains `C`
+  calibration, depth/pitch/yaw readouts, and local profile save.
+- **Safety** — calibration completion and aborts emit `CANCEL`, never
+  `RELEASE`; release remains exactly-once through the adapter/controller gates;
+  the CANCEL path is unchanged.
+
+Automated evidence:
+
+| Check | Result |
+|---|---|
+| `npm test` | 46/46 tests, 6 files |
+| Python `unittest` (or `gesture_test.py --selftest`) | 61/61 tests |
+| `npm run build` | Pass; 95 modules; chunk-size advisory only |
+| Live webcam/human 3-axis run | **Not performed** |
+
+This addendum supersedes earlier statements in this report that described only
+two axes, disabled vertical aim, the old `mapGestureToOffset` mapping, a
+reset-only browser command, or 39 Python / 41 TypeScript tests. Current
+semantics and protocol details are in `docs/COMPUTER_VISION_DESIGN.md`.
+
+Remaining acceptance (requires a real camera and person):
+
+1. Run **Calibrate 3-axis** and confirm a profile is saved to the gitignored
+   `tools/gesture_control/calibration.json` and applied after restart.
+2. Move the fist away and confirm power rises monotonically to 100 % at the
+   calibrated maximum; confirm it does not rise when moving closer.
+3. Raise/lower the hand and confirm the arc changes and the Rapier projectile
+   and preview agree.
+4. Move the hand left/right and confirm left→aim-right, right→aim-left, and a
+   centred neutral shot.
+5. Combine all axes; confirm no cross-talk (depth does not change aim, aim does
+   not change speed).
+6. Confirm cancel/tracking-loss/disconnect never launches and never spends
+   ammo, and that one pull still fires exactly once.
 
 ## 1. Executive summary
 
@@ -438,35 +500,32 @@ Completion matrix:
 | Game preserved (M1–M5) and buildable | **Complete** |
 | Python service + recognizer core + protocol | **Complete** |
 | Browser client/adapter/UI/lifecycle | **Complete** |
-| Automated tests + build | **Complete** |
-| Real camera service handshake/state stream | **Complete** |
-| Human gesture → real launch in the game | **Partial — not performed** |
+| Calibrated 3-axis math, calibration profile, 3D launch | **Complete (automated)** |
+| Automated tests + build (CV-2 counts) | **Complete** |
+| Real camera service handshake/state stream | **Complete (CV-1)** |
+| Human three-axis gesture → calibrated launch | **Partial — not performed** |
+| Real-person profile calibration | **Partial — not performed** |
 | macOS/Linux, Firefox/Safari, long sessions | **Not tested** |
 | Physical latency/comfort across users/lighting | **Not tested** |
 
-Remaining manual acceptance (about 5 minutes):
-
-1. Start the service and `npm run dev`; open the game.
-2. Select Hand Gesture; confirm Connected and `Camera 0 · live`.
-3. Open palm until Ready, close fist, pull back ≥ 20 %, open palm: exactly one
-   shot, no duplicate.
-4. Pull, then hide the hand or leave the edge: cancel, zero shots/ammo.
-5. Pull, switch camera or level mid-pull: cancel, zero shots/ammo.
-6. Confirm pointer mode still drags/fires after switching back.
+Remaining manual acceptance (CV-2; requires a camera and a person): see the six
+steps in Section 0. The CV-1 acceptance list below is retained as history and
+is superseded by those three-axis checks.
 
 Known limitations:
 
-- Palm-span power is a proxy; orientation, lighting, camera distance, and hand
-  shape affect calibration.
+- Relative palm-size depth is a proxy; orientation, lighting, camera distance,
+  and hand shape affect the calibrated profile.
+- Smoothing adds a short lag to rapid depth/aim changes by design.
 - Single hand, single browser client, no identity/anti-spoofing.
-- Vertical aim exists in the protocol/mapping but is disabled in the recognizer.
+- Guided calibration validates ranges but not user technique or consistency.
 - The service is a loopback developer tool; no TLS/auth because it binds
-  loopback and accepts only `reset`.
+  loopback and accepts only `reset`/`calibrate`.
 - Cross-platform and non-Chrome behavior are unverified.
 - The original repository contains untracked IDE metadata (`.qoder/`) that this
   work did not create intentionally and did not delete. No tracked game file
   changed.
 
-No known code-level blockers remain. The implementation is complete and
-automated-verified; the one outstanding item is the human gesture acceptance
-run above, which automation cannot honestly substitute for.
+No known code-level blockers remain. The CV-2 implementation is complete in
+code and automated tests; live human three-axis acceptance and real-profile
+calibration are not claimed, so the overall status is **PARTIALLY COMPLETE**.

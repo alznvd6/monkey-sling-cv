@@ -39,6 +39,7 @@ class FakeWorker:
 
     def __init__(self) -> None:
         self.reset_count = 0
+        self.calibrate_count = 0
         self.stopped = False
         self._snapshot_sink = lambda snapshot: None
         self._event_sink = lambda event: None
@@ -59,6 +60,9 @@ class FakeWorker:
 
     def request_reset(self) -> None:
         self.reset_count += 1
+
+    def request_calibrate(self) -> None:
+        self.calibrate_count += 1
 
     def stop(self) -> None:
         self.stopped = True
@@ -117,6 +121,10 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first["phase"], IDLE)
             self.assertGreater(second["seq"], first["seq"])
             self.assertFalse(first["calibrated"])
+            self.assertFalse(first["calibrating"])
+            self.assertEqual(first["depthRatio"], 1.0)
+            self.assertIn("fps", first)
+            self.assertIn("processingMs", first)
             self.assertNotIn("landmarks", first)
             self.assertNotIn("frame", first)
 
@@ -146,6 +154,18 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.01)
             self.assertEqual(self.worker.reset_count, 1)
+
+    async def test_calibrate_command_is_forwarded(self) -> None:
+        self.worker.publish(make_snapshot())
+        async with connect(self.uri, origin="http://127.0.0.1:5173", proxy=None) as socket:
+            await self.recv_type(socket, "hello")
+            await socket.send(json.dumps({"version": 1, "type": "calibrate"}))
+            for _ in range(50):
+                if self.worker.calibrate_count:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(self.worker.calibrate_count, 1)
+            self.assertEqual(self.worker.reset_count, 0)
 
     async def test_malformed_command_closes_with_1008(self) -> None:
         async with connect(self.uri, origin="http://127.0.0.1:5173", proxy=None) as socket:

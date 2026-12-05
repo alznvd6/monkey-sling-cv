@@ -29,6 +29,13 @@ export interface GestureAdapterTelemetry {
   baselineSpan: number | null;
   centered: boolean;
   calibrationMessage: string;
+  calibrating: boolean;
+  calibrationStep: string;
+  depthRatio: number;
+  elevation: number;
+  lateral: number;
+  fps: number;
+  processingMs: number;
   ignoredRelease: boolean;
 }
 
@@ -155,6 +162,13 @@ export class GestureInputAdapter {
       baselineSpan: state?.baselineSpan ?? null,
       centered: state?.centered ?? false,
       calibrationMessage: state?.calibrationMessage ?? '',
+      calibrating: state?.calibrating ?? false,
+      calibrationStep: state?.calibrationStep ?? '',
+      depthRatio: state?.depthRatio ?? 1,
+      elevation: state?.elevation ?? 0,
+      lateral: state?.lateral ?? 0,
+      fps: state?.fps ?? 0,
+      processingMs: state?.processingMs ?? 0,
       ignoredRelease: this.ignoredReleaseValue,
     });
   }

@@ -9,7 +9,8 @@ import type { HUD } from '../ui/HUD';
 import { LevelState } from './LevelState';
 import type { TrajectoryPreview } from './TrajectoryPreview';
 import { SLINGSHOT_TUNING } from './SlingshotConfig';
-import { mapGestureToOffset } from '../input/gestureMapping';
+import { mapGestureToAim } from '../input/gestureMapping';
+import type { GestureAim } from '../input/gestureMapping';
 
 export interface SlingshotControllerOptions {
   camera: THREE.PerspectiveCamera;
@@ -78,6 +79,9 @@ export class SlingshotController {
   private aiming = false;
   private externalInputEnabled = false;
   private gestureAiming = false;
+  private gestureAim: GestureAim | null = null;
+  private gesturePower = 0;
+  private gestureDrawDistance = 0;
   private useVirtual = false;
   private haveMovement = false;
   private pressX = 0;
@@ -162,6 +166,9 @@ export class SlingshotController {
     }
     this.aiming = true;
     this.gestureAiming = true;
+    this.gestureAim = null;
+    this.gesturePower = 0;
+    this.gestureDrawDistance = 0;
     this.pointerId = null;
     this.haveMovement = true;
     this.drawRatioValue = 0;
@@ -177,37 +184,50 @@ export class SlingshotController {
     return true;
   }
 
-  /** Applies normalized CV power/steering through the same draw constraints. */
+  /** Applies normalized CV power/pitch/yaw as an exact 3D launch. */
   updateGestureDraw(power: number, steeringX: number, steeringY: number): void {
     if (!this.externalInputEnabled || !this.gestureAiming || !this.aiming) {
       return;
     }
-    const mapped = mapGestureToOffset(power, steeringX, steeringY);
-    this.offset.set(mapped.x, mapped.y, mapped.z);
-    this.haveMovement = mapped.back > 0;
-    this.updateFromOffset();
+    const aim = mapGestureToAim(power, steeringX, steeringY);
+    this.gestureAim = aim;
+    this.gesturePower = aim.power;
+    this.gestureDrawDistance = aim.offset.back;
+
+    this.offset.set(aim.offset.x, aim.offset.y, aim.offset.z);
+    this.projectileWorld.copy(this.restWorld).add(this.offset);
+    this.syncPouch();
+
+    this.haveMovement = aim.power > 0;
+    this.drawRatioValue = aim.power;
+    if (aim.power > 0.01) {
+      this.preview.update(this.projectileWorld, this.temp.copy(aim.velocity));
+      this.hud.setPower(
+        Math.pow(this.drawRatioValue, SLINGSHOT_TUNING.powerExponent),
+      );
+    } else {
+      this.preview.clear();
+      this.hud.setPower(null);
+    }
   }
 
   /** Releases through the normal fire path (ammo, reload, score, physics). */
   releaseGestureAim(): void {
-    if (!this.externalInputEnabled || !this.gestureAiming) {
-      return;
-    }
-    this.gestureAiming = false;
-    if (!this.aiming) {
+    if (!this.externalInputEnabled || !this.gestureAiming || !this.aiming) {
       return;
     }
     this.haveMovement = true;
+    // endAim() keeps gesture ownership until after computeVelocity(), so the
+    // explicit 3-axis launch vector (not the visual offset) is what fires.
     this.endAim(true);
   }
 
   /** Cancels a CV draw; never launches and never consumes ammo. */
   cancelGestureAim(): void {
-    const wasGestureAiming = this.gestureAiming;
-    this.gestureAiming = false;
-    if (wasGestureAiming && this.aiming) {
+    if (this.aiming && this.gestureAiming) {
       this.endAim(false);
     }
+    this.clearGestureState();
   }
 
   /** Dev-only snapshot for the debug harness. */
@@ -224,6 +244,11 @@ export class SlingshotController {
       useVirtual: this.useVirtual,
       externalInput: this.externalInputEnabled,
       gestureAiming: this.gestureAiming,
+      gesturePower: this.gesturePower,
+      gestureDrawDistance: this.gestureDrawDistance,
+      gesturePitchDeg: this.gestureAim?.pitchDeg ?? 0,
+      gestureYawDeg: this.gestureAim?.yawDeg ?? 0,
+      gestureSpeed: this.gestureAim?.speed ?? 0,
     };
   }
 
@@ -274,10 +299,10 @@ export class SlingshotController {
 
   /** Aborts any in-progress draw (used on camera switches, blur, resize). */
   cancelAim(): void {
-    this.gestureAiming = false;
     if (this.aiming) {
       this.endAim(false);
     }
+    this.clearGestureState();
   }
 
   /** Clears every launched projectile and returns the slingshot to rest. */
@@ -311,7 +336,7 @@ export class SlingshotController {
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
 
     this.aiming = false;
-    this.gestureAiming = false;
+    this.clearGestureState();
     this.externalInputEnabled = false;
     this.pointerId = null;
     this.cameraController.lockInteraction(false);
@@ -417,7 +442,7 @@ export class SlingshotController {
 
   private beginAim(event: PointerEvent): void {
     this.aiming = true;
-    this.gestureAiming = false;
+    this.clearGestureState();
     this.pointerId = event.pointerId;
     this.pressX = event.clientX;
     this.pressY = event.clientY;
@@ -452,8 +477,10 @@ export class SlingshotController {
 
   private endAim(fire: boolean): void {
     if (!this.aiming) {
+      this.clearGestureState();
       return;
     }
+    const wasGesture = this.gestureAiming;
     this.aiming = false;
     if (this.pointerId !== null) {
       try {
@@ -466,7 +493,9 @@ export class SlingshotController {
     this.cameraController.lockInteraction(false);
     this.loadedVisual.scale.setScalar(1);
 
-    const draw = this.offset.length();
+    // Gesture power owns the intended draw length even if the visual pouch was
+    // projected along a steep 3D aim; the physical cone is not used for CV.
+    const draw = wasGesture ? this.gestureDrawDistance : this.offset.length();
     const playable =
       this.levelState.status === 'ready' || this.levelState.status === 'playing';
     const mayFire =
@@ -481,6 +510,9 @@ export class SlingshotController {
       this.fire();
     } else {
       this.returnToRest();
+    }
+    if (wasGesture) {
+      this.clearGestureState();
     }
   }
 
@@ -606,6 +638,14 @@ export class SlingshotController {
   }
 
   private computeVelocity(): void {
+    if (this.gestureAiming && this.gestureAim !== null) {
+      this.velocity.set(
+        this.gestureAim.velocity.x,
+        this.gestureAim.velocity.y,
+        this.gestureAim.velocity.z,
+      );
+      return;
+    }
     const t = SLINGSHOT_TUNING;
     this.pull.copy(this.offset).multiplyScalar(-1);
     const length = this.pull.length();
@@ -616,6 +656,13 @@ export class SlingshotController {
     const speed =
       t.minSpeed + Math.pow(this.drawRatioValue, t.powerExponent) * (t.maxSpeed - t.minSpeed);
     this.velocity.copy(this.pull).multiplyScalar(speed / length);
+  }
+
+  private clearGestureState(): void {
+    this.gestureAiming = false;
+    this.gestureAim = null;
+    this.gesturePower = 0;
+    this.gestureDrawDistance = 0;
   }
 
   private syncPouch(): void {

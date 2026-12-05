@@ -65,23 +65,28 @@ npm run dev
 ```
 
 Open the game, choose **Hand Gesture** in the Input panel, show an open palm,
-close a fist, pull back at least 20 %, steer by moving the fist sideways, then
-open the palm to fire. Tracking loss, frame-edge exit, camera/level/mode
-switches, blur, tab hide, and Recalibrate cancel a pull without spending ammo.
+close a fist, move the fist **away from the camera** to build power, raise or
+lower it for the arc, and move it sideways to aim (hand left aims right), then
+open the palm to fire. Use **Calibrate 3-axis** once per person/camera to set
+the comfortable depth, vertical, and lateral ranges. Tracking loss, frame-edge
+exit, camera/level/mode switches, blur, tab hide, and Recalibrate cancel a pull
+without spending ammo.
 
 Safety and privacy:
 
-- The service binds `127.0.0.1` only, checks browser origins, accepts only a
-  `reset` command, and caps message size.
-- Only derived numbers (phase, power, steering, calibration text) cross the
-  socket; camera frames never do.
+- The service binds `127.0.0.1` only, checks browser origins, accepts only
+  `reset` and `calibrate` commands, and caps message size.
+- Only derived numbers (phase, power, pitch/yaw inputs, calibration text) cross
+  the socket; camera frames never do.
 - A release is forwarded only while the browser owns an active pull; cancels
   and disconnects can never fire.
+- Guided calibration is stored locally in a gitignored, machine-specific file;
+  personal profiles are never committed.
 
 Tests:
 
 ```bash
-npm test                    # 41 TypeScript tests
+npm test                    # 46 TypeScript tests
 npm run build               # production build
 # with the Python venv active, from tools/gesture_control:
 python -m unittest discover -s tests -t .
@@ -89,12 +94,13 @@ python -m unittest discover -s tests -t .
 
 Documentation:
 
-- `docs/COMPUTER_VISION_DESIGN.md` — architecture, protocol v1, mapping, safety
-- `COMPUTER_VISION_SETUP.md` — install, model, run, troubleshooting
+- `docs/COMPUTER_VISION_DESIGN.md` — three-axis semantics, calibration,
+  protocol v1, 3D mapping, safety
+- `COMPUTER_VISION_SETUP.md` — install, model, run, calibration, troubleshooting
 - `COMPUTER_VISION_DEBUGGING.md` — status meanings, diagnostics, invariants
-- `CV_INTEGRATION_REPORT.md` — audit, evidence, limitations, acceptance status
+- `CV_INTEGRATION_REPORT.md` — evidence, limitations, acceptance status
 
-The full pipeline is automated-tested, including a real camera/service
-handshake and live state stream. A human fist/pull/release acceptance run is
-still listed as outstanding in the integration report; it is not claimed as
-verified by automation.
+The pipeline is automated-tested (46 TypeScript, 61 Python, production build).
+A live human three-axis interaction and real-profile calibration are still
+outstanding in the integration report; this is status **PARTIALLY COMPLETE**
+and is not claimed as verified by automation.
