@@ -1,11 +1,18 @@
 """Per-user three-axis calibration: ranges, guided session, local persistence.
 
-The profile stores only dimensionless, hand-relative values so it survives a
-different camera distance or hand size within reason:
+Profile version 2 stores every axis range as a *normalised frame fraction*, the
+same units the control mapping consumes:
 
-- ``depth_min_ratio``: current palm scale / fist-engage scale at max draw.
-- ``vertical_low/high``: up-positive hand displacement at the low/high pitch.
-- ``lateral_left/right``: image-right-positive displacement at full yaw.
+- ``depth_min_ratio``: apparent palm scale / fist-engage scale at maximum draw.
+  Dimensionless, so it survives a different camera or hand size.
+- ``vertical_low/high``: up-positive palm displacement as a fraction of frame
+  height at the lowest/highest pitch.
+- ``lateral_left/right``: frame-width fraction (positive = to the player's
+  right, matching the mirrored preview) at full yaw.
+
+Version 1 used hand-width units, which saturated the aim after ~8% of the frame.
+Those files are rejected rather than migrated: the old defaults are the very
+values this version exists to replace.
 
 No image data or personal identifiers are stored. The JSON file is gitignored.
 """
@@ -29,7 +36,7 @@ from config import (
     DEFAULT_VERTICAL_LOW,
 )
 
-CALIBRATION_VERSION = 1
+CALIBRATION_VERSION = 2
 
 NEUTRAL = "NEUTRAL"
 DEPTH = "DEPTH"
@@ -41,7 +48,7 @@ STEP_ORDER = (NEUTRAL, DEPTH, VERTICAL, LATERAL)
 
 PROMPTS = {
     NEUTRAL: "Hold the fist naturally at your comfortable neutral position",
-    DEPTH: "Move the fist AWAY from the camera to your maximum comfortable draw",
+    DEPTH: "Push the fist AWAY from the camera to your comfortable maximum",
     VERTICAL: "Move the fist DOWN low, then UP high",
     LATERAL: "Move the fist to your LEFT, then to your RIGHT",
     DONE: "Calibration complete - saved",
@@ -85,21 +92,21 @@ class CalibrationProfile:
             return None
 
         depth = _clamp(
-            _finite(raw.get("depth_min_ratio"), DEFAULT_DEPTH_MIN_RATIO), 0.40, 0.97
+            _finite(raw.get("depth_min_ratio"), DEFAULT_DEPTH_MIN_RATIO), 0.45, 0.95
         )
-        low = _clamp(_finite(raw.get("vertical_low"), DEFAULT_VERTICAL_LOW), -1.5, 0.0)
+        low = _clamp(_finite(raw.get("vertical_low"), DEFAULT_VERTICAL_LOW), -0.45, 0.0)
         high = _clamp(
-            _finite(raw.get("vertical_high"), DEFAULT_VERTICAL_HIGH), 0.0, 1.5
+            _finite(raw.get("vertical_high"), DEFAULT_VERTICAL_HIGH), 0.0, 0.45
         )
         if high - low < 0.10:
             low, high = DEFAULT_VERTICAL_LOW, DEFAULT_VERTICAL_HIGH
         left = _clamp(
-            _finite(raw.get("lateral_left"), DEFAULT_LATERAL_LEFT), -1.5, 0.0
+            _finite(raw.get("lateral_left"), DEFAULT_LATERAL_LEFT), -0.48, 0.0
         )
         right = _clamp(
-            _finite(raw.get("lateral_right"), DEFAULT_LATERAL_RIGHT), 0.0, 1.5
+            _finite(raw.get("lateral_right"), DEFAULT_LATERAL_RIGHT), 0.0, 0.48
         )
-        if right - left < 0.10:
+        if right - left < 0.16:
             left, right = DEFAULT_LATERAL_LEFT, DEFAULT_LATERAL_RIGHT
         return cls(
             depth_min_ratio=depth,
@@ -202,30 +209,30 @@ class CalibrationSession:
                 self.done = True
 
     def build_profile(self) -> CalibrationProfile:
-        depth_ok = 0.40 <= self.depth_min_ratio <= 0.96
+        depth_ok = 0.45 <= self.depth_min_ratio <= 0.94
         vertical_range = self.vertical_high - self.vertical_low
-        vertical_ok = vertical_range >= 0.18
+        vertical_ok = vertical_range >= 0.10
         lateral_ok = (
-            self.lateral_right >= 0.08
-            and self.lateral_left <= -0.08
-            and (self.lateral_right - self.lateral_left) >= 0.24
+            self.lateral_right >= 0.05
+            and self.lateral_left <= -0.05
+            and (self.lateral_right - self.lateral_left) >= 0.16
         )
 
         depth = (
-            _clamp(self.depth_min_ratio, 0.45, 0.95)
+            _clamp(self.depth_min_ratio, 0.45, 0.94)
             if depth_ok
             else DEFAULT_DEPTH_MIN_RATIO
         )
         if vertical_ok:
-            low = _clamp(self.vertical_low, -1.2, -0.05)
-            high = _clamp(self.vertical_high, 0.05, 1.5)
+            low = _clamp(self.vertical_low, -0.45, -0.03)
+            high = _clamp(self.vertical_high, 0.03, 0.45)
             if high - low < 0.10:
                 low, high = DEFAULT_VERTICAL_LOW, DEFAULT_VERTICAL_HIGH
         else:
             low, high = DEFAULT_VERTICAL_LOW, DEFAULT_VERTICAL_HIGH
         if lateral_ok:
-            left = _clamp(self.lateral_left, -1.2, -0.05)
-            right = _clamp(self.lateral_right, 0.05, 1.2)
+            left = _clamp(self.lateral_left, -0.48, -0.03)
+            right = _clamp(self.lateral_right, 0.03, 0.48)
             if right - left < 0.10:
                 left, right = DEFAULT_LATERAL_LEFT, DEFAULT_LATERAL_RIGHT
         else:

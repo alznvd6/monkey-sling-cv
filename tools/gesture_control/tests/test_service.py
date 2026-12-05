@@ -5,6 +5,8 @@ import json
 import logging
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
@@ -12,6 +14,11 @@ from websockets.exceptions import ConnectionClosed
 from config import CLOSED_FIST, IDLE, PULLING, RELEASE, GestureConfig
 from gesture_core import GestureEvent, GestureSnapshot
 from gesture_service import GestureService
+
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - exercised only in slim environments
+    np = None
 
 
 def make_snapshot(phase: str = PULLING, **overrides) -> GestureSnapshot:
@@ -90,6 +97,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             server_port=0,
             state_hz=50.0,
             allowed_origins=("http://127.0.0.1:5173",),
+            preview_enabled=True,
+            preview_port=0,
         )
         self.service = GestureService(config, worker=self.worker)
         self.task = asyncio.create_task(self.service.run())
@@ -115,6 +124,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(hello["version"], 1)
             self.assertEqual(hello["service"], "monkey-sling-gesture")
             self.assertNotIn("seq", hello)
+            self.assertIn("127.0.0.1", hello["previewUrl"])
+            self.assertTrue(hello["previewUrl"].endswith("/preview.mjpg"))
 
             first = await self.recv_type(socket, "state")
             second = await self.recv_type(socket, "state")
@@ -125,6 +136,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first["depthRatio"], 1.0)
             self.assertIn("fps", first)
             self.assertIn("processingMs", first)
+            self.assertEqual(first["interaction"], "IDLE")
+            self.assertAlmostEqual(first["handX"], 0.5)
             self.assertNotIn("landmarks", first)
             self.assertNotIn("frame", first)
 
@@ -199,6 +212,67 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await first.close()
             await second.close()
+
+
+@unittest.skipUnless(np is not None, "NumPy not installed")
+class VisionWorkerResilienceTests(unittest.TestCase):
+    """A recognizer hiccup must drop one frame, never the whole service."""
+
+    class FakeCapture:
+        def __init__(self, frames: int) -> None:
+            self.frames = frames
+
+        def read(self):
+            self.frames -= 1
+            if self.frames < 0:
+                return False, None
+            return True, np.zeros((8, 8, 3), dtype=np.uint8)
+
+        def release(self) -> None:
+            pass
+
+    def make_worker(self, limit: int):
+        from gesture_service import VisionWorker
+
+        worker = VisionWorker(
+            replace(GestureConfig(), recognition_error_limit=limit),
+            Path("unused.task"),
+        )
+        snapshots: list[GestureSnapshot] = []
+        worker.bind(
+            snapshots.append,
+            lambda event: None,
+            lambda level, message: None,
+            lambda message: None,
+        )
+        return worker, snapshots
+
+    def test_sustained_recognition_failure_stops_with_an_error(self) -> None:
+        worker, snapshots = self.make_worker(limit=4)
+        with patch(
+            "gesture_service._read", side_effect=RuntimeError("native failure")
+        ):
+            with self.assertRaises(RuntimeError):
+                worker._loop(self.FakeCapture(frames=100), object())
+        self.assertEqual(snapshots, [])
+
+    def test_one_failed_frame_is_skipped_and_the_worker_recovers(self) -> None:
+        worker, snapshots = self.make_worker(limit=30)
+        calls = {"count": 0}
+
+        def flaky(*args):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("hiccup")
+            if calls["count"] >= 4:
+                worker._stop_event.set()
+            return None, None, None
+
+        with patch("gesture_service._read", side_effect=flaky):
+            worker._loop(self.FakeCapture(frames=100), object())
+
+        self.assertEqual(calls["count"], 4)
+        self.assertEqual(len(snapshots), 3)
 
 
 if __name__ == "__main__":

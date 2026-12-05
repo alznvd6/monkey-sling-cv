@@ -1,19 +1,12 @@
 import { FIXED_TIMESTEP, MAX_FRAME_DELTA, MAX_STEPS_PER_FRAME } from '../core/GameLoop';
 
-/**
- * Central physics tuning. The timestep and substep budget are owned by the
- * game loop (the single time authority); physics re-uses those values instead
- * of redefining its own accumulator.
- */
 export const PHYSICS_CONFIG = {
   fixedTimeStep: FIXED_TIMESTEP,
   maxSubSteps: MAX_STEPS_PER_FRAME,
   maxFrameDelta: MAX_FRAME_DELTA,
   gravity: { x: 0, y: -9.81, z: 0 },
-  /** Above the default of 4 to keep the five-level fort tower settled. */
   solverIterations: 8,
   ground: {
-    /** The plateau's grassy top sits at GROUND_Y; the pad extends past the play area. */
     halfExtents: { x: 32, y: 0.75, z: 24 },
   },
   projectile: {
@@ -23,28 +16,17 @@ export const PHYSICS_CONFIG = {
     ccd: true,
   },
   testLauncher: {
-    /**
-     * Flat, fast arc that strikes the upper platform squarely: it knocks the
-     * top crate off and drops the front plank. The earlier (28, 5.6) arc hit
-     * the crossbeam's lower front corner and merely glanced off.
-     */
     velocity: { x: 40, y: 7, z: 0 },
     maxProjectiles: 3,
   },
 } as const;
 
 export interface MaterialPreset {
-  /** kg per cubic metre, applied through the collider density. */
   density: number;
   friction: number;
   restitution: number;
 }
 
-/**
- * Stylised-but-consistent material presets. Masses are lower than real
- * timber/stone so the 0.42-radius coconut can visibly disturb the fort, while
- * stone still weighs ~3x wood per cubic metre and moves far less.
- */
 export const MATERIAL_PRESETS = {
   wood: { density: 250, friction: 0.7, restitution: 0.05 },
   crate: { density: 180, friction: 0.65, restitution: 0.06 },

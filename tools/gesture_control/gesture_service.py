@@ -28,6 +28,7 @@ from config import (
     PULLING,
     env_origins,
 )
+from preview import PREVIEW_PATH, PreviewHub, PreviewServer, start_preview_server
 from gesture_core import GestureEvent, GestureProcessor, GestureSnapshot
 from protocol import (
     PROTOCOL_VERSION,
@@ -90,13 +91,20 @@ class VisionWorker(threading.Thread):
         )
         self._processor = GestureProcessor(config, self._profile)
         self._ready = threading.Event()
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self._reset = threading.Event()
         self._calibrate = threading.Event()
         self._snapshot_sink: SnapshotSink = lambda snapshot: None
         self._event_sink: EventSink = lambda event: None
         self._status_sink: StatusSink = lambda level, message: None
         self._fatal_sink: FatalSink = lambda message: None
+        self._preview_hub: PreviewHub | None = None
+        self._preview_last = 0.0
+        self.camera_info = None
+        self.camera_label = ""
+
+    def bind_preview(self, hub: PreviewHub | None) -> None:
+        self._preview_hub = hub
 
     def bind(
         self,
@@ -120,7 +128,7 @@ class VisionWorker(threading.Thread):
         self._calibrate.set()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
 
     def run(self) -> None:
         from vision import (
@@ -130,13 +138,28 @@ class VisionWorker(threading.Thread):
             open_camera,
         )
 
+        from vision import camera_info
+
         capture = None
         recognizer = None
         try:
             capture = open_camera(self.config)
             recognizer = build_recognizer(self.model_path, self.config)
+            self.camera_info = camera_info(capture, self.config)
+            info = self.camera_info
+            self.camera_label = (
+                f"camera {self.config.camera_index} - "
+                f"{info.width}x{info.height} @ {info.fps:.0f} fps (mirrored)"
+            )
             self._ready.set()
             self._status_sink("info", "Camera and gesture model ready")
+            requested = (self.config.frame_width, self.config.frame_height)
+            if (info.width, info.height) != requested:
+                self._status_sink(
+                    "info",
+                    f"Camera negotiated {info.width}x{info.height} "
+                    f"instead of {requested[0]}x{requested[1]}",
+                )
             if self._profile is not None:
                 self._status_sink(
                     "info",
@@ -147,7 +170,7 @@ class VisionWorker(threading.Thread):
             self._loop(capture, recognizer)
         except (CameraUnavailableError, VisionUnavailableError) as exc:
             self.error = str(exc)
-        except Exception as exc:  # keep the service terminal error actionable
+        except Exception as exc:
             self.error = f"gesture vision failed: {exc}"
         finally:
             if recognizer is not None:
@@ -167,10 +190,11 @@ class VisionWorker(threading.Thread):
         import cv2
 
         failures = 0
+        recognition_failures = 0
         last_timestamp = 0
         last_frame_at = time.monotonic()
         fps = 0.0
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             now = time.monotonic()
             if self._reset.is_set():
                 self._reset.clear()
@@ -200,7 +224,21 @@ class VisionWorker(threading.Thread):
             timestamp = max(last_timestamp + 1, int(time.monotonic() * 1000))
             last_timestamp = timestamp
 
-            gesture, score, landmarks = _read(recognizer, rgb, timestamp, self.config)
+            try:
+                gesture, score, landmarks = _read(
+                    recognizer, rgb, timestamp, self.config
+                )
+            except Exception as exc:
+                recognition_failures += 1
+                if recognition_failures == 1:
+                    LOGGER.warning("skipped a recognition frame: %s", exc)
+                if recognition_failures >= self.config.recognition_error_limit:
+                    raise RuntimeError(
+                        f"gesture recognition failed {recognition_failures} "
+                        f"frames in a row: {exc}"
+                    ) from exc
+                continue
+            recognition_failures = 0
             events = self._processor.update(
                 gesture,
                 score,
@@ -212,10 +250,26 @@ class VisionWorker(threading.Thread):
             processing_ms = (time.perf_counter() - started) * 1000.0
             self._processor.record_performance(fps, processing_ms)
             self._publish(events)
+            self._publish_preview(frame, frame_at)
+
+    def _publish_preview(self, frame, now: float) -> None:
+        """Annotate and encode only while a browser is watching the stream."""
+        hub = self._preview_hub
+        if hub is None or not hub.active:
+            return
+        if now - self._preview_last < self.config.preview_interval:
+            return
+        self._preview_last = now
+        from preview import annotate_frame, encode_jpeg
+
+        annotate_frame(
+            frame, self._processor.snapshot(), self._processor, self.camera_label
+        )
+        jpeg = encode_jpeg(frame, self.config)
+        if jpeg is not None:
+            hub.publish(jpeg)
 
     def _publish(self, events: list[GestureEvent]) -> None:
-        # Persist a completed guided calibration before reporting its result so
-        # the next pull already uses the measured ranges.
         measured = self._processor.consume_calibration_result()
         if measured is not None:
             if save_profile(Path(self.config.calibration_path), measured):
@@ -231,8 +285,6 @@ class VisionWorker(threading.Thread):
                 )
             self._processor.set_profile(measured)
 
-        # Store state before events so a broadcaster that drains events first
-        # still reports the post-release/cancel phase in the same tick.
         self._snapshot_sink(self._processor.snapshot())
         for event in events:
             self._event_sink(event)
@@ -281,8 +333,10 @@ class GestureService:
         self._server = None
         self._server_ready = asyncio.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._preview_hub: PreviewHub | None = None
+        self._preview_server: PreviewServer | None = None
+        self._preview_url: str | None = None
 
-    # ------------------------------------------------------------- worker sinks
     def _publish_snapshot(self, snapshot: GestureSnapshot) -> None:
         with self._snapshot_lock:
             self._latest_snapshot = snapshot
@@ -297,13 +351,23 @@ class GestureService:
         self._fatal_error = message
         self._stop.set()
 
-    # ---------------------------------------------------------------- lifecycle
     def request_stop(self) -> None:
         self._stop.set()
 
     @property
     def fatal_error(self) -> str | None:
         return self._fatal_error
+
+    @property
+    def preview_url(self) -> str | None:
+        return self._preview_url
+
+    def _stop_preview(self) -> None:
+        if self._preview_server is not None:
+            self._preview_server.stop()
+            self._preview_server = None
+        self._preview_hub = None
+        self._preview_url = None
 
     @property
     def bound_port(self) -> int:
@@ -326,7 +390,18 @@ class GestureService:
         from websockets.asyncio.server import serve
 
         self._loop = asyncio.get_running_loop()
-        self.prepare()
+        hub, preview = start_preview_server(self.config, LOGGER.info)
+        self._preview_hub = hub
+        self._preview_server = preview
+        self._preview_url = preview.url if preview is not None else None
+        bind_preview = getattr(self._worker, "bind_preview", None)
+        if callable(bind_preview):
+            bind_preview(hub)
+        try:
+            await asyncio.to_thread(self.prepare)
+        except Exception:
+            self._stop_preview()
+            raise
         async with serve(
             self._handle_connection,
             self.config.server_host,
@@ -357,9 +432,9 @@ class GestureService:
                 await asyncio.to_thread(self._worker.join, 2.0)
                 if self._worker.error:
                     self._fatal_error = self._worker.error
+                self._stop_preview()
                 LOGGER.info("gesture service stopped")
 
-    # ------------------------------------------------------------------ clients
     async def _handle_connection(self, connection) -> None:
         origin = connection.request.headers.get("Origin")
         if origin is not None and origin not in self.config.allowed_origins:
@@ -371,7 +446,13 @@ class GestureService:
             if other is not connection:
                 await other.close(1013, "replaced by a newer browser connection")
 
-        hello = encode(hello_message(self.config.camera_index))
+        hello = encode(
+            hello_message(
+                self.config.camera_index,
+                preview_url=self._preview_url,
+                camera=getattr(self._worker, "camera_info", None),
+            )
+        )
         try:
             await connection.send(hello)
         except Exception:
@@ -398,7 +479,6 @@ class GestureService:
         finally:
             self._clients.pop(connection, None)
             if not self._clients:
-                # Never leave the camera process pulling after the game closes.
                 self._worker.request_reset()
             LOGGER.info("browser disconnected")
 
@@ -410,7 +490,6 @@ class GestureService:
 
     async def _broadcast_tick(self) -> None:
         if not self._clients:
-            # Do not burn sequence numbers with nobody listening.
             while not self._statuses.empty():
                 self._statuses.get_nowait()
             while not self._events.empty():
@@ -465,7 +544,6 @@ def _install_stop_handlers(service: GestureService) -> None:
         try:
             signal.signal(sig, lambda *_: service.request_stop())
         except (ValueError, OSError):
-            # Signal handlers can only be installed from the main thread.
             pass
 
 
@@ -484,6 +562,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="allowed browser origin (repeatable; default Vite dev/preview ports)",
     )
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL_PATH)
+    parser.add_argument(
+        "--preview-port",
+        type=int,
+        default=defaults.preview_port,
+        help="loopback MJPEG preview port (0 disables the preview)",
+    )
     parser.add_argument(
         "--log-level",
         choices=("DEBUG", "INFO", "WARNING", "ERROR"),
@@ -513,6 +597,8 @@ def main(argv: list[str] | None = None) -> int:
         server_host=args.host,
         server_port=args.port,
         allowed_origins=origins,
+        preview_enabled=args.preview_port != 0,
+        preview_port=args.preview_port or GestureConfig().preview_port,
     )
     if not args.model.is_file():
         print(
@@ -528,6 +614,7 @@ def main(argv: list[str] | None = None) -> int:
         "Starting Monkey Sling gesture service\n"
         f"  camera: {args.camera} ({config.frame_width}x{config.frame_height})\n"
         f"  address: ws://{args.host}:{args.port}\n"
+        f"  preview: {'http://' + args.host + ':' + str(args.preview_port) + PREVIEW_PATH if config.preview_enabled else 'disabled'}\n"
         f"  protocol: v{PROTOCOL_VERSION}\n"
         f"  origins: {', '.join(origins)}\n"
         f"  calibration: {config.calibration_path}\n"

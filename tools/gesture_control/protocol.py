@@ -16,7 +16,11 @@ from typing import Any
 from config import (
     CLOSED_FIST,
     IDLE,
+    INTERACTION_GRABBED,
+    INTERACTION_IDLE,
+    INTERACTION_RELEASE,
     OPEN_PALM,
+    PARTIAL_HAND,
     PULLING,
     RELEASE,
     WAIT_FOR_OPEN_PALM,
@@ -27,7 +31,12 @@ PROTOCOL_VERSION = 1
 SERVICE_NAME = "monkey-sling-gesture"
 MAX_REASON_LENGTH = 200
 ALLOWED_PHASES = {WAIT_FOR_OPEN_PALM, IDLE, PULLING, RELEASE}
-ALLOWED_GESTURES = {OPEN_PALM, CLOSED_FIST}
+ALLOWED_GESTURES = {OPEN_PALM, CLOSED_FIST, PARTIAL_HAND}
+ALLOWED_INTERACTIONS = {
+    INTERACTION_IDLE,
+    INTERACTION_GRABBED,
+    INTERACTION_RELEASE,
+}
 
 
 class ProtocolError(ValueError):
@@ -49,19 +58,47 @@ def _rounded(value: float) -> float:
     return round(_clamp(value, -1.0, 1.0), 4)
 
 
-def hello_message(camera_index: int, mirrored: bool = True) -> dict:
-    return {
+def hello_message(
+    camera_index: int,
+    mirrored: bool = True,
+    preview_url: str | None = None,
+    camera=None,
+) -> dict:
+    """Handshake frame.
+
+    `previewUrl` is the loopback MJPEG preview endpoint (None when disabled or
+    unavailable); camera fields report the settings actually negotiated by the
+    driver, not the requested ones.
+    """
+    message = {
         "version": PROTOCOL_VERSION,
         "type": "hello",
         "service": SERVICE_NAME,
         "cameraIndex": int(camera_index),
         "mirrored": bool(mirrored),
+        "previewUrl": str(preview_url)[:200] if preview_url else None,
     }
+    if camera is not None:
+        message["cameraWidth"] = int(getattr(camera, "width", 0))
+        message["cameraHeight"] = int(getattr(camera, "height", 0))
+        message["cameraFps"] = round(
+            max(0.0, _finite(getattr(camera, "fps", 0.0), 0.0)), 1
+        )
+    return message
+
+
+def _rounded01(value: float) -> float:
+    return round(_clamp(value, 0.0, 1.0), 4)
 
 
 def state_message(seq: int, snapshot: GestureSnapshot) -> dict:
     phase = snapshot.phase if snapshot.phase in ALLOWED_PHASES else WAIT_FOR_OPEN_PALM
     gesture = snapshot.gesture if snapshot.gesture in ALLOWED_GESTURES else None
+    interaction = (
+        snapshot.interaction
+        if snapshot.interaction in ALLOWED_INTERACTIONS
+        else INTERACTION_IDLE
+    )
     baseline = snapshot.baseline_span
     return {
         "version": PROTOCOL_VERSION,
@@ -85,6 +122,13 @@ def state_message(seq: int, snapshot: GestureSnapshot) -> dict:
         "lateral": _rounded(_finite(snapshot.lateral)),
         "fps": round(max(0.0, _finite(snapshot.fps)), 1),
         "processingMs": round(max(0.0, _finite(snapshot.processing_ms)), 1),
+        "handX": _rounded01(_finite(snapshot.hand_x, 0.5)),
+        "handY": _rounded01(_finite(snapshot.hand_y, 0.5)),
+        "fingerExtended": int(_clamp(_finite(snapshot.finger_extended), 0, 5)),
+        "shapeConfidence": round(
+            _clamp(_finite(snapshot.shape_confidence), 0.0, 1.0), 3
+        ),
+        "interaction": interaction,
     }
 
 

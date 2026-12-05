@@ -39,6 +39,20 @@ class ProfileTests(unittest.TestCase):
             CalibrationProfile.from_dict({"version": CALIBRATION_VERSION + 1})
         )
 
+    def test_version_1_hand_width_profiles_are_rejected(self) -> None:
+        self.assertIsNone(
+            CalibrationProfile.from_dict(
+                {
+                    "version": 1,
+                    "depth_min_ratio": 0.74,
+                    "vertical_low": -0.35,
+                    "vertical_high": 0.65,
+                    "lateral_left": -0.55,
+                    "lateral_right": 0.55,
+                }
+            )
+        )
+
     def test_from_dict_clamps_and_moves_inverted_ranges_to_defaults(self) -> None:
         profile = CalibrationProfile.from_dict(
             {
@@ -52,7 +66,7 @@ class ProfileTests(unittest.TestCase):
             }
         )
         assert profile is not None
-        self.assertAlmostEqual(profile.depth_min_ratio, 0.40)
+        self.assertAlmostEqual(profile.depth_min_ratio, 0.45)
         self.assertEqual(profile.vertical_low, DEFAULT_VERTICAL_LOW)
         self.assertEqual(profile.vertical_high, DEFAULT_VERTICAL_HIGH)
         self.assertEqual(profile.lateral_left, DEFAULT_LATERAL_LEFT)
@@ -64,10 +78,10 @@ class PersistenceTests(unittest.TestCase):
     def test_save_then_load_round_trips_atomically(self) -> None:
         profile = CalibrationProfile(
             depth_min_ratio=0.66,
-            vertical_low=-0.44,
-            vertical_high=0.51,
-            lateral_left=-0.6,
-            lateral_right=0.62,
+            vertical_low=-0.22,
+            vertical_high=0.19,
+            lateral_left=-0.28,
+            lateral_right=0.31,
             measured=True,
             saved_at=123.5,
         )
@@ -94,8 +108,6 @@ class PersistenceTests(unittest.TestCase):
 
     def test_save_failure_is_reported_without_raising(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            # A directory cannot be replaced by a file; the helper must report
-            # failure instead of crashing the vision thread.
             path = Path(temp) / "occupied"
             path.mkdir()
             self.assertFalse(save_profile(path, CalibrationProfile.defaults()))
@@ -127,21 +139,21 @@ class SessionTests(unittest.TestCase):
 
     def test_valid_ranges_build_a_measured_profile(self) -> None:
         session = self._session()
-        session.step_index = 1  # DEPTH
+        session.step_index = 1
         session.depth_min_ratio = 0.65
         session.step_index = 2
-        session.vertical_low = -0.5
-        session.vertical_high = 0.5
+        session.vertical_low = -0.25
+        session.vertical_high = 0.28
         session.step_index = 3
-        session.lateral_left = -0.6
-        session.lateral_right = 0.6
+        session.lateral_left = -0.30
+        session.lateral_right = 0.33
         profile = session.build_profile()
         self.assertTrue(profile.measured)
         self.assertAlmostEqual(profile.depth_min_ratio, 0.65)
-        self.assertAlmostEqual(profile.vertical_low, -0.5)
-        self.assertAlmostEqual(profile.vertical_high, 0.5)
-        self.assertAlmostEqual(profile.lateral_left, -0.6)
-        self.assertAlmostEqual(profile.lateral_right, 0.6)
+        self.assertAlmostEqual(profile.vertical_low, -0.25)
+        self.assertAlmostEqual(profile.vertical_high, 0.28)
+        self.assertAlmostEqual(profile.lateral_left, -0.30)
+        self.assertAlmostEqual(profile.lateral_right, 0.33)
         self.assertGreater(profile.saved_at, 0)
 
     def test_missing_samples_fall_back_per_axis(self) -> None:

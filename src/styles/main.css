@@ -907,6 +907,98 @@ button {
   outline-offset: 2px;
 }
 
+.cv-panel__preview {
+  position: relative;
+  display: block;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 12px;
+  background: #04171d;
+  aspect-ratio: 16 / 10;
+}
+
+.cv-panel__preview[hidden] {
+  display: none;
+}
+
+.cv-panel__preview-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cv-panel__preview-img:not([src]) {
+  visibility: hidden;
+}
+
+.cv-panel__preview-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  color: #a9cdc8;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.cv-panel__preview-empty[hidden] {
+  display: none;
+}
+
+.cv-panel__preview-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgb(4 23 29 / 78%);
+  color: #d9f4ef;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
+}
+
+.cv-panel__preview-badge[data-interaction="READY_TO_RELEASE"] {
+  background: rgb(255 120 40 / 88%);
+  color: #2a1403;
+}
+
+.cv-panel__preview-badge[data-interaction="GRABBED"] {
+  background: rgb(255 211 106 / 88%);
+  color: #35210b;
+}
+
+.cv-panel__preview-open {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgb(4 23 29 / 82%);
+  color: #bfe9e2;
+  font-size: 8.5px;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.cv-panel__preview-open[hidden] {
+  display: none;
+}
+
+.cv-panel__preview-open:hover {
+  background: rgb(255 211 106 / 88%);
+  color: #35210b;
+}
+
 .cv-panel__status {
   margin: 0;
   color: #d5ece9;
@@ -1129,6 +1221,7 @@ button {
 .cv-panel[data-cv-mode="pointer"] .cv-panel__aim,
 .cv-panel[data-cv-mode="pointer"] .cv-panel__buttons,
 .cv-panel[data-cv-mode="pointer"] .cv-panel__debug,
+.cv-panel[data-cv-mode="pointer"] .cv-panel__preview,
 .cv-panel[data-cv-mode="pointer"] .cv-panel__error {
   display: none;
 }

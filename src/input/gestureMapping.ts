@@ -37,10 +37,32 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
+ * Elevation angle for a normalised vertical steering value.
+ *
+ * The mapping is piecewise around the engage-neutral angle: positive steering
+ * (a downward pull) raises the arc to `pitchMaxDeg`, while negative steering
+ * (an upward pull) lowers it through horizontal to `pitchMinDeg`. Keeping the
+ * neutral angle fixed means adding the below-horizon half does not change the
+ * launch arc of any shot that has steeringY >= 0.
+ *
+ * Shared by the aim mapping and the input panel so the displayed pitch can
+ * never disagree with the shot.
+ */
+export function pitchDegForSteering(
+  steeringY: number,
+  aim: CVAimTuning = CV_AIM_TUNING,
+): number {
+  const steer = clamp(steeringY, -1, 1);
+  const neutral = clamp(aim.neutralPitchDeg, aim.pitchMinDeg, aim.pitchMaxDeg);
+  const span = steer >= 0 ? aim.pitchMaxDeg - neutral : neutral - aim.pitchMinDeg;
+  return neutral + steer * span;
+}
+
+/**
  * Converts the three independent CV axes into an exact 3D launch.
  *
  * - power 0..1 sets speed only (minSpeed..maxSpeed).
- * - steeringY -1..1 sets elevation pitchMinDeg..pitchMaxDeg.
+ * - steeringY -1..1 sets elevation through `pitchDegForSteering()`.
  * - steeringX -1..1 sets yaw -yawMaxDeg..+yawMaxDeg (+ = world +Z).
  *
  * The launch direction is built directly from pitch and yaw, so depth cannot
@@ -59,8 +81,7 @@ export function mapGestureToAim(
   const xSteer = clamp(steeringX, -1, 1);
   const ySteer = clamp(steeringY, -1, 1);
 
-  const pitchDeg =
-    aim.pitchMinDeg + ((ySteer + 1) / 2) * (aim.pitchMaxDeg - aim.pitchMinDeg);
+  const pitchDeg = pitchDegForSteering(ySteer, aim);
   const yawDeg = xSteer * aim.yawMaxDeg;
   const pitch = (pitchDeg * Math.PI) / 180;
   const yaw = (yawDeg * Math.PI) / 180;

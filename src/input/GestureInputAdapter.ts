@@ -1,4 +1,5 @@
 import type {
+  GestureInteraction,
   GesturePhase,
   GestureServerMessage,
   GestureStateMessage,
@@ -36,6 +37,12 @@ export interface GestureAdapterTelemetry {
   lateral: number;
   fps: number;
   processingMs: number;
+  /** Normalised palm centre in the mirrored camera frame (0..1). */
+  handX: number;
+  handY: number;
+  fingerExtended: number;
+  shapeConfidence: number;
+  interaction: GestureInteraction;
   ignoredRelease: boolean;
 }
 
@@ -169,6 +176,11 @@ export class GestureInputAdapter {
       lateral: state?.lateral ?? 0,
       fps: state?.fps ?? 0,
       processingMs: state?.processingMs ?? 0,
+      handX: state?.handX ?? 0.5,
+      handY: state?.handY ?? 0.5,
+      fingerExtended: state?.fingerExtended ?? 0,
+      shapeConfidence: state?.shapeConfidence ?? 0,
+      interaction: state?.interaction ?? 'IDLE',
       ignoredRelease: this.ignoredReleaseValue,
     });
   }

@@ -11,7 +11,12 @@ export const DEFAULT_GESTURE_WS_URL = 'ws://127.0.0.1:8765';
 export const MAX_GESTURE_MESSAGE_LENGTH = 16_384;
 
 export type GesturePhase = 'WAIT_FOR_OPEN_PALM' | 'IDLE' | 'PULLING' | 'RELEASE';
-export type RecognizedGesture = 'Open_Palm' | 'Closed_Fist' | null;
+export type RecognizedGesture =
+  | 'Open_Palm'
+  | 'Closed_Fist'
+  | 'Partial_Hand'
+  | null;
+export type GestureInteraction = 'IDLE' | 'GRABBED' | 'READY_TO_RELEASE';
 
 export interface GestureHelloMessage {
   version: typeof GESTURE_PROTOCOL_VERSION;
@@ -19,6 +24,12 @@ export interface GestureHelloMessage {
   service: string;
   cameraIndex: number;
   mirrored: boolean;
+  /** Loopback MJPEG preview, absent or null when the service has none. */
+  previewUrl?: string | null;
+  /** Settings actually negotiated by the camera driver. */
+  cameraWidth?: number;
+  cameraHeight?: number;
+  cameraFps?: number;
 }
 
 export interface GestureStateMessage {
@@ -44,6 +55,13 @@ export interface GestureStateMessage {
   lateral?: number;
   fps?: number;
   processingMs?: number;
+  /** Normalised palm centre in the mirrored frame (0..1). */
+  handX?: number;
+  handY?: number;
+  /** Fingers the landmark classifier found extended (0..5). */
+  fingerExtended?: number;
+  shapeConfidence?: number;
+  interaction?: GestureInteraction;
 }
 
 export interface GestureReleaseMessage {
@@ -90,7 +108,20 @@ const PHASES: ReadonlySet<string> = new Set([
   'PULLING',
   'RELEASE',
 ]);
-const GESTURES: ReadonlySet<string> = new Set(['Open_Palm', 'Closed_Fist']);
+const GESTURES: ReadonlySet<string> = new Set([
+  'Open_Palm',
+  'Closed_Fist',
+  'Partial_Hand',
+]);
+const INTERACTIONS: ReadonlySet<string> = new Set([
+  'IDLE',
+  'GRABBED',
+  'READY_TO_RELEASE',
+]);
+
+/** Only loopback preview URLs are allowed into an <img> element. */
+const LOOPBACK_PREVIEW =
+  /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}\/[A-Za-z0-9._/-]*$/;
 
 function fail(message: string): never {
   throw new GestureProtocolError(message);
@@ -180,6 +211,51 @@ function readOptionalString(
   return value;
 }
 
+function readOptionalInteger(
+  source: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number,
+): number | undefined {
+  const value = source[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    fail(`${key} must be an integer`);
+  }
+  if (value < min || value > max) {
+    fail(`${key} is outside [${min}, ${max}]`);
+  }
+  return value;
+}
+
+function readOptionalPreviewUrl(
+  source: Record<string, unknown>,
+): string | null {
+  const value = source.previewUrl;
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string' || !LOOPBACK_PREVIEW.test(value)) {
+    fail('previewUrl must be a loopback http URL');
+  }
+  return value;
+}
+
+function readInteraction(
+  source: Record<string, unknown>,
+): GestureInteraction {
+  const value = source.interaction;
+  if (value === undefined) {
+    return 'IDLE';
+  }
+  if (typeof value !== 'string' || !INTERACTIONS.has(value)) {
+    fail('unknown interaction state');
+  }
+  return value as GestureInteraction;
+}
+
 function readOptionalNumber(
   source: Record<string, unknown>,
   key: string,
@@ -249,6 +325,10 @@ export function parseGestureMessage(raw: string): GestureServerMessage {
         return camera;
       })(),
       mirrored: readBoolean(source, 'mirrored'),
+      previewUrl: readOptionalPreviewUrl(source),
+      cameraWidth: readOptionalInteger(source, 'cameraWidth', 1, 7680),
+      cameraHeight: readOptionalInteger(source, 'cameraHeight', 1, 4320),
+      cameraFps: readOptionalNumber(source, 'cameraFps', 0, 240, 0),
     };
   }
 
@@ -282,6 +362,11 @@ export function parseGestureMessage(raw: string): GestureServerMessage {
       lateral: readOptionalNumber(source, 'lateral', -1, 1, 0),
       fps: readOptionalNumber(source, 'fps', 0, 240, 0),
       processingMs: readOptionalNumber(source, 'processingMs', 0, 1000, 0),
+      handX: readOptionalNumber(source, 'handX', 0, 1, 0.5),
+      handY: readOptionalNumber(source, 'handY', 0, 1, 0.5),
+      fingerExtended: readOptionalNumber(source, 'fingerExtended', 0, 5, 0),
+      shapeConfidence: readOptionalNumber(source, 'shapeConfidence', 0, 1, 0),
+      interaction: readInteraction(source),
     };
   }
 
