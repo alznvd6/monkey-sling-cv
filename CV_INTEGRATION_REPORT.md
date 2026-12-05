@@ -63,7 +63,7 @@ A live human webcam run and a real calibration profile were **not** performed
   for the full swing), vertical −0.20/+0.22 of the height with the anchor at the
   middle of the arc, depth range `0.62` scale ratio (≈ 60 % further away).
   Neutral is the engage point. Inverse signs on both axes: pull left → aim
-  right (+Z), pull right → aim left, pull down → aim up, pull up → flatten.
+  right (+Z), pull right → aim left, pull down → aim up, pull up → aim down.
 - **Interaction**: a closed fist **anywhere** engages; no centre gate, no ROI,
   no edge abort; edge travel clamps and keeps tracking; 0.35 s tracking-loss
   cancel; release requires 3 confirmed open frames, peak power ≥ 0.20 (0.48 m
@@ -75,8 +75,9 @@ A live human webcam run and a real calibration profile were **not** performed
   interaction state; the panel shows the gesture/state badge, coordinates, and
   depth, with explicit "no camera" / "no hand" / "no service preview" states.
   Frames are only encoded while a browser is watching.
-- **Launch arc**: pitch 0–32°, yaw ±22° (`CVAimConfig`), matched to the wider
-  input travel; the explicit gesture velocity path is unchanged.
+- **Launch arc**: pitch −8…+32° with a 16° neutral (`CVAimConfig`), yaw ±22°,
+  matched to the wider input travel; the explicit gesture velocity path is
+  unchanged.
 - **Shutdown bug fixed**: `VisionWorker._stop` shadowed
   `threading.Thread._stop()`, so `join()` could raise
   `TypeError: 'Event' object is not callable` at teardown. Renamed to
@@ -129,7 +130,7 @@ right +Z):
 | left | +Z (right), yaw positive |
 | right | -Z (left), yaw negative |
 | down | higher +Y elevation, pitch increases |
-| up | flatter, pitch decreases to the 0° floor |
+| up | pitch decreases below the horizon (floor −8°) |
 | left + down | +Z and higher +Y |
 | right + down | -Z and higher +Y |
 | left + up | +Z and lower +Y |
@@ -684,3 +685,108 @@ Known limitations:
 No known code-level blockers remain. The CV-2 implementation is complete in
 code and automated tests; live human three-axis acceptance and real-profile
 calibration are not claimed, so the overall status is **PARTIALLY COMPLETE**.
+
+## CV-4 addendum — whole-system audit (2026-12-05)
+
+Status: **AUTOMATED CHECKS PASS; LIVE WEBCAM/HARDWARE STILL NOT TESTED.**
+
+Scope: every CV module plus the browser input/gameplay/rendering path, with the
+CV-3b inverse behaviour treated as the baseline. No rendering, physics, level,
+or scoring tuning was changed.
+
+### Findings and fixes
+
+1. **Vertical inverse contract was incomplete (gameplay correctness).** Pulling
+   up only flattened the arc to 0°, so the brief's "pull up launches down" could
+   not happen. The pitch map is now piecewise around a fixed 16° neutral:
+   steeringY 0 → 16°, +1 → 32°, −1 → −8°. Positive (down-pull) aim is byte-for-byte
+   the old mapping, so no previously tuned shot changed; the missing half of the
+   inverse relationship was added and is asserted in world velocity.
+2. **Preview could busy-loop during shutdown (reliability).** After
+   `PreviewHub.stop()`, a connected MJPEG handler kept re-sending the last JPEG
+   as fast as the socket accepted it, because `wait()` returned the cached frame
+   instead of signalling the stop. `wait()` now returns `(version, None)` once
+   stopped and the handler ends the stream. Covered by
+   `test_stop_ends_an_active_stream`.
+3. **One native recognition error killed the whole service (reliability).** The
+   capture loop had no guard around MediaPipe, so a single transient exception
+   terminated the worker and the browser saw "Not running" until a manual
+   restart. Failed frames are now skipped without being fed to the state machine
+   (a phantom "no hand" would cancel a live pull), and only
+   `recognition_error_limit` (30) consecutive failures stop the service with an
+   actionable error. Covered by two `VisionWorker` tests.
+4. **Preview stayed dead after a service restart (reliability).** A restarted
+   service announces the same `previewUrl`, so the panel's `<img>` never
+   re-requested the stream. `setHello()` now clears the stream before re-arming
+   it, so reconnect always produces a fresh MJPEG request.
+5. **Per-contact allocation in production (performance).** `GameApp` recorded
+   every collision start/end into the debug ring on every platform. The log is
+   now DEV-only; hit feedback and gameplay are unchanged.
+6. **Dead code with a double-free footgun (maintainability).** `Monkey.dispose()`
+   was never called and would have removed a body that `GameApp.teardownLevel()`
+   already owns. Removed with a comment naming the real teardown owner.
+7. **Duplicated pitch math (maintainability).** The panel recomputed the pitch
+   angle from the config with its own formula. Both the panel and
+   `mapGestureToAim` now call `pitchDegForSteering()`, so the displayed angle
+   cannot drift from the shot.
+8. **Python degree config was partly dead/duplicated.** `CV_CONTROL_CONFIG`
+   pitch limits are documented as mirroring `CVAimConfig.ts` (the lab overlay
+   reads them); the neutral angle was added so the three values stay meaningful.
+9. **One Euro filter skipped smoothing on its second sample (correctness).**
+   `OneEuroFilter` never stored the timestamp of its first sample, so the next
+   sample was integrated with a dt of the whole monotonic clock (~10^5 s).
+   That made the adaptive cutoff ineffective and passed the second frame through
+   99.8 % unfiltered — exactly the frame right after every tracking
+   re-acquisition, when MediaPipe is most likely to jump. The frame clock is now
+   initialised with the first sample, and
+   `test_second_sample_is_smoothed_at_the_real_frame_interval` pins it.
+
+### Measured CPU cost (this machine, CPU-only)
+
+`python benchmark.py --frames 300` at 1280x720 (no camera, no MediaPipe):
+
+| Stage | Mean | Median | p95 |
+|---|---|---|---|
+| `classify_shape` | 0.013 ms | 0.013 ms | 0.014 ms |
+| `GestureProcessor.update` | 0.022 ms | 0.021 ms | 0.024 ms |
+| frame copy | 0.470 ms | 0.461 ms | 0.569 ms |
+| mirror (`cv2.flip`) | 0.700 ms | 0.670 ms | 0.827 ms |
+| `annotate_frame` | 2.191 ms | 2.148 ms | 2.703 ms |
+| `encode_jpeg` | 1.506 ms | 1.432 ms | 1.946 ms |
+
+The pure control path is ~0.04 ms per frame, i.e. irrelevant next to inference.
+Preview annotation + encoding costs ~3.7 ms and runs at 15 Hz (≈5.5 % of a
+30 fps budget on average), so it was **not** moved off the capture thread: the
+offload would add a frame copy and cross-thread handoff to save ~1.8 ms/frame
+average. Camera capture, MediaPipe inference, and GPU frame time could not be
+measured without hardware and are not claimed.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| Python `unittest` | 105/105 |
+| TypeScript Vitest | 51/51 |
+| `npm run build` | Pass (95 modules, chunk-size advisory only) |
+| `benchmark.py` | Pass |
+| Simulated interaction probe (corners, four axes, depth, 5 throws, partial, tracking loss) | Pass |
+| Browser end-to-end (headless Chrome, scripted gesture, real Rapier) | Pass — see below |
+| Live webcam / human interaction / GPU profiling | **Not performed** |
+
+Browser end-to-end: the dev build booted with no page exceptions, then a scripted
+80 % power pull **left and up** (steeringX +0.8, steeringY −0.9) was applied
+through `SlingshotController.beginGestureAim/updateGestureDraw/releaseGestureAim`.
+Result: aim pitch −5.6°, yaw +17.6°; the actual Rapier rigid body's `linvel`
+was `(32.254, −3.318, +10.232)`, identical to `mapGestureToAim().velocity`;
+exactly one shot was spent (HUD `1 / 5`), state `reloading`, status `playing`,
+26 bodies, and no console errors. This closes the previous "actual projectile
+direction" gap for the browser path (but still uses synthetic gesture input, not
+a camera).
+
+The interaction probe drives the real `GestureProcessor` with synthetic 21-point
+hands: fist engages at all four frame corners; left/right and up/down pulls
+produce inverse steering; power rises monotonically 0.00 → 0.22 → 0.50 → 0.78 →
+1.00 as the palm shrinks; five consecutive grab/pull/open cycles each emit
+exactly one RELEASE; a PARTIAL hand during a pull never releases; short tracking
+loss (< 0.35 s) keeps the pull and long loss emits CANCEL; an open hand with no
+push returns to IDLE without a shot.

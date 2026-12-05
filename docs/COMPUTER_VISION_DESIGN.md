@@ -20,7 +20,8 @@ Goals:
     moving the fist **farther from the webcam** increases power. The calibrated
     maximum distance is 100 %.
   - **Vertical pull → pitch**: the aim is inverse to the pull. Pulling the fist
-    **down** raises the arc; pulling it **up** flattens it toward horizontal.
+    **down** raises the arc; pulling it **up** flattens it through horizontal
+    to a slight downward angle.
     The arc is rendered and simulated by Rapier.
   - **Lateral pull → yaw**: pulling **left** aims **right** and pulling
     **right** aims **left**, centred is neutral — a real slingshot launches
@@ -89,7 +90,7 @@ camera and never parses images. The only contract is protocol v1.
 | Axis | Hand outcome | Normalised output | Game result |
 |---|---|---|---|
 | Depth | Fist moves **away** from camera | `power` 0..1 | Launch speed; drawn distance |
-| Vertical | Hand low / high | `steeringY` −1..+1 | Pitch 0°..30° elevation |
+| Vertical | Hand low / high | `steeringY` −1..+1 | Pitch −8°..+32° elevation (neutral 16°) |
 | Lateral | Hand left / right | `steeringX` +1 / −1 | Yaw toward +Z (right) / −Z (left) |
 
 All three are independent:
@@ -201,7 +202,7 @@ frame, which is the defect this version replaces.
 | `src/input/GestureInputClient.ts` | One WebSocket: handshake, sequence, timeout, reconnect, reset/calibrate. |
 | `src/input/GestureInputAdapter.ts` | begin/update/release/cancel gating and telemetry. |
 | `src/input/gestureMapping.ts` | Power/pitch/yaw → exact 3D direction, speed, velocity, pouch offset. |
-| `src/gameplay/CVAimConfig.ts` | Pitch 0–32°, yaw ±22° limits shared by mapping and UI. |
+| `src/gameplay/CVAimConfig.ts` | Pitch −8…+32° (neutral 16°), yaw ±22° limits shared by mapping and UI. |
 | `src/input/InputModeManager.ts` | Observable `pointer`/`gesture` mode. |
 | `src/ui/InputModePanel.ts` | Mode, connection, live MJPEG preview, gesture/state badge, coordinates/depth, power/pitch/yaw, calibration, debug. |
 | `src/gameplay/SlingshotController.ts` | External-input API; gesture launch uses the explicit aim velocity. |

@@ -2,7 +2,6 @@
 import type { Collider, RigidBody, Vector, World } from '@dimforge/rapier3d';
 import type { RapierModule } from '../physics/PhysicsWorld';
 import { COLLISION_GROUPS } from '../physics/CollisionGroups';
-import { disposeObject3D } from '../core/dispose';
 
 /** Explicit lifecycle of a monkey target. */
 export type MonkeyState = 'ACTIVE' | 'HIT' | 'FALLING' | 'DEFEATED';
@@ -287,12 +286,9 @@ export class Monkey {
     return false;
   }
 
-  /** Removes the body from the world and releases the visual resources. */
-  dispose(world: World): void {
-    world.removeRigidBody(this.body);
-    this.object.removeFromParent();
-    disposeObject3D(this.object);
-  }
+  // Teardown is owned by GameApp.teardownLevel(): it removes every level body
+  // and disposes the level group the monkey visual is re-parented under. A
+  // per-monkey dispose() would free the same body/subtree twice.
 
   private applyDefeatedVisual(): void {
     this.object.scale.set(1, 1, 1);

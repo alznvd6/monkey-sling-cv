@@ -6,6 +6,7 @@ import type {
 } from '../input/gestureProtocol';
 import type { InputMode } from '../input/InputModeManager';
 import { CV_AIM_TUNING } from '../gameplay/CVAimConfig';
+import { pitchDegForSteering } from '../input/gestureMapping';
 
 export interface InputModePanelOptions {
   onModeChange: (mode: InputMode) => void;
@@ -301,6 +302,10 @@ export class InputModePanel {
       : '';
     const fps = hello.cameraFps ? ` @${Math.round(hello.cameraFps)}` : '';
     this.connection.textContent = `Camera ${hello.cameraIndex}${resolution}${fps}`;
+    // A restarted service announces the same URL, so clear the <img> first:
+    // otherwise the browser keeps a dead MJPEG request and the preview never
+    // comes back without toggling input mode.
+    this.stopStream();
     this.previewUrl = hello.previewUrl ?? null;
     this.syncPreview();
   }
@@ -346,11 +351,11 @@ export class InputModePanel {
     const pitchSteer = pulling
       ? Math.min(1, Math.max(-1, telemetry.steeringY))
       : 0;
-    const elevation = (pitchSteer + 1) / 2;
-    const pitchDeg =
-      CV_AIM_TUNING.pitchMinDeg +
-      elevation * (CV_AIM_TUNING.pitchMaxDeg - CV_AIM_TUNING.pitchMinDeg);
-    this.pitchFill.style.transform = `scaleX(${pulling ? elevation : 0})`;
+    // Same helper as the launch: the displayed angle is the real one.
+    const pitchDeg = pitchDegForSteering(pitchSteer);
+    const pitchSpan = CV_AIM_TUNING.pitchMaxDeg - CV_AIM_TUNING.pitchMinDeg;
+    const pitchFill = (pitchDeg - CV_AIM_TUNING.pitchMinDeg) / pitchSpan;
+    this.pitchFill.style.transform = `scaleX(${pulling ? pitchFill : 0})`;
     this.pitchLabel.textContent = pulling ? `${Math.round(pitchDeg)}°` : '—';
 
     const steering = Math.min(1, Math.max(-1, telemetry.steeringX));

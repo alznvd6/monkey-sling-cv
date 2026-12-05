@@ -89,6 +89,30 @@ class ServerTests(unittest.TestCase):
         finally:
             server.stop()
 
+    def test_stop_ends_an_active_stream(self) -> None:
+        hub = PreviewHub()
+        server = PreviewServer(hub, "127.0.0.1", 0)
+        server.start()
+        stream = http.client.HTTPConnection("127.0.0.1", server.port, timeout=3)
+        try:
+            hub.publish(b"\xff\xd8fake-jpeg\xff\xd9")
+            stream.request("GET", PREVIEW_PATH)
+            response = stream.getresponse()
+            self.assertEqual(response.status, 200)
+            payload = b""
+            deadline = time.monotonic() + 2.0
+            while b"fake-jpeg" not in payload and time.monotonic() < deadline:
+                payload += response.read1(4096)
+            self.assertIn(b"fake-jpeg", payload)
+            # Stopping the hub must end the watcher's loop instead of letting it
+            # re-send the last frame forever; EOF proves the handler returned.
+            server.stop()
+            tail = response.read()
+            self.assertNotIn(b"fake-jpeg", tail)
+        finally:
+            stream.close()
+            server.stop()
+
     def test_unknown_path_is_not_found(self) -> None:
         hub = PreviewHub()
         server = PreviewServer(hub, "127.0.0.1", 0)

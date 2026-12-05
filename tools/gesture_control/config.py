@@ -79,7 +79,12 @@ THUMB_CHAIN = (2, 3, 4)
 CV_CONTROL_CONFIG = {
     "power": {"deadzone": 0.02, "smoothing": 0.45},
     "pitch": {
-        "min_degrees": 0.0,
+        # Mirrors CVAimConfig.ts: the bridge only sends the normalised
+        # steering value, but the lab overlay reports the real launch angles.
+        # Neutral (engage point) is 16 degrees, so an upward pull can aim
+        # below the horizon without changing any downward-pull arc.
+        "min_degrees": -8.0,
+        "neutral_degrees": 16.0,
         "max_degrees": 32.0,
         "deadzone": 0.02,
         "smoothing": 0.35,
@@ -133,6 +138,9 @@ class GestureConfig:
     gesture_history_size: int = 7
     gesture_stable_count: int = 5
     release_confirm_frames: int = 3
+    # A single native recognizer hiccup must not kill the whole service. Frames
+    # are skipped instead, and only a sustained failure stops the worker.
+    recognition_error_limit: int = 30
 
     # One Euro filter: low jitter when still, low lag when moving fast.
     center_min_cutoff: float = 2.5

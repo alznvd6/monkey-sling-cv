@@ -50,6 +50,11 @@ class PreviewHub:
     def active(self) -> bool:
         return self.watchers > 0
 
+    @property
+    def stopped(self) -> bool:
+        with self._condition:
+            return self._stopped
+
     def add_watcher(self) -> None:
         with self._condition:
             self._watchers += 1
@@ -67,10 +72,19 @@ class PreviewHub:
             self._condition.notify_all()
 
     def wait(self, version: int, timeout: float) -> tuple[int, bytes | None]:
-        """Block until a frame newer than `version` exists, or timeout."""
+        """Block until a frame newer than `version` exists, or timeout.
+
+        Once the hub has stopped this returns `(version, None)` immediately, so
+        a watching handler ends its stream instead of re-sending the last frame
+        in a busy loop during shutdown.
+        """
         with self._condition:
             if self._version == version and not self._stopped:
                 self._condition.wait(timeout)
+            # Re-check after the wait: a stop can wake this thread, and the
+            # cached frame must not be re-sent after shutdown.
+            if self._stopped:
+                return self._version, None
             return self._version, self._frame
 
     def stop(self) -> None:
@@ -119,6 +133,8 @@ class _PreviewHandler(BaseHTTPRequestHandler):
             while True:
                 version, jpeg = hub.wait(version, 2.0)
                 if jpeg is None:
+                    if hub.stopped:
+                        break
                     continue
                 header = (
                     f"--{BOUNDARY}\r\n"

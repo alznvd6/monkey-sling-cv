@@ -267,7 +267,7 @@
 - [x] Landmark-geometry OPEN/FIST/PARTIAL/UNKNOWN classifier fused with the MediaPipe label
 - [x] One Euro stabilisation plus frame-fraction deadzones; partial hands can never release
 - [x] Monotonic calibrated depth→power with a usable operating range
-- [x] Inverse lateral and vertical aim (pull left/down → aim right/up) and wider 0–32° / ±22° launch arc
+- [x] Inverse lateral and vertical aim (pull left/down → aim right/up, pull up → aim down) and a wider −8…+32° / ±22° launch arc
 - [x] Live annotated camera preview (loopback MJPEG) in the Input panel
 - [x] 720p/MJPG camera request with read-back reporting
 - [x] 101 Python tests, 51 TypeScript tests, passing production build

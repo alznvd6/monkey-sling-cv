@@ -12,11 +12,20 @@ describe('mapGestureToAim', () => {
     expect(rest.speed).toBe(SLINGSHOT_TUNING.minSpeed);
     expect(rest.offset.back).toBe(0);
     expect(rest.offset.x).toBeCloseTo(0, 9);
-    expect(rest.velocity.x).toBe(SLINGSHOT_TUNING.minSpeed);
+    // A full upward pull is the lowest pitch, so the speed only loses its
+    // small vertical component (the angle never changes the speed itself).
+    expect(rest.velocity.x).toBeCloseTo(
+      SLINGSHOT_TUNING.minSpeed * Math.cos(CV_AIM_TUNING.pitchMinDeg * RAD),
+      9,
+    );
 
+    const lowestForward = Math.cos(CV_AIM_TUNING.pitchMinDeg * RAD);
     const half = mapGestureToAim(0.5, 0, -1);
     expect(half.offset.back).toBe(SLINGSHOT_TUNING.maxDraw / 2);
-    expect(half.offset.x).toBe(-SLINGSHOT_TUNING.maxDraw / 2);
+    expect(half.offset.x).toBeCloseTo(
+      -(SLINGSHOT_TUNING.maxDraw / 2) * lowestForward,
+      9,
+    );
     expect(half.speed).toBe(
       SLINGSHOT_TUNING.minSpeed +
         0.5 * (SLINGSHOT_TUNING.maxSpeed - SLINGSHOT_TUNING.minSpeed),
@@ -24,20 +33,23 @@ describe('mapGestureToAim', () => {
 
     const full = mapGestureToAim(1, 0, -1);
     expect(full.offset.back).toBe(SLINGSHOT_TUNING.maxDraw);
-    expect(full.offset.x).toBe(-SLINGSHOT_TUNING.maxDraw);
+    expect(full.offset.x).toBeCloseTo(-SLINGSHOT_TUNING.maxDraw * lowestForward, 9);
     expect(full.speed).toBe(SLINGSHOT_TUNING.maxSpeed);
   });
 
-  it('maps steeringY to elevation pitch from flat to the configured maximum', () => {
-    const flat = mapGestureToAim(0.5, 0, -1);
-    expect(flat.pitchDeg).toBe(CV_AIM_TUNING.pitchMinDeg);
-    expect(flat.direction.y).toBeCloseTo(0, 6);
-    expect(flat.direction.x).toBeCloseTo(1, 6);
-
-    const mid = mapGestureToAim(0.5, 0, 0);
-    expect(mid.pitchDeg).toBe(
-      (CV_AIM_TUNING.pitchMinDeg + CV_AIM_TUNING.pitchMaxDeg) / 2,
+  it('maps steeringY to an inverse pitch that can aim below the horizon', () => {
+    const lowest = mapGestureToAim(0.5, 0, -1);
+    expect(lowest.pitchDeg).toBe(CV_AIM_TUNING.pitchMinDeg);
+    expect(lowest.pitchDeg).toBeLessThan(0);
+    expect(lowest.direction.y).toBeCloseTo(
+      Math.sin(CV_AIM_TUNING.pitchMinDeg * RAD),
+      6,
     );
+    expect(lowest.velocity.y).toBeLessThan(0);
+
+    const neutral = mapGestureToAim(0.5, 0, 0);
+    expect(neutral.pitchDeg).toBe(CV_AIM_TUNING.neutralPitchDeg);
+    expect(neutral.velocity.y).toBeGreaterThan(0);
 
     const high = mapGestureToAim(0.5, 0, 1);
     expect(high.pitchDeg).toBe(CV_AIM_TUNING.pitchMaxDeg);
@@ -94,11 +106,12 @@ describe('mapGestureToAim', () => {
     expect(downRightPull.velocity.z).toBeLessThan(0);
     expect(downRightPull.velocity.y).toBeGreaterThan(neutral.velocity.y);
 
-    // The arc floor is horizontal, so an upward pull flattens toward 0 deg
-    // instead of aiming below the horizon.
+    // The arc includes a small below-horizon range, so an upward pull really
+    // launches down instead of only flattening to horizontal.
     const upLeftPull = mapGestureToAim(0.7, 0.8, -0.9);
     expect(upLeftPull.velocity.z).toBeGreaterThan(0);
     expect(upLeftPull.velocity.y).toBeLessThan(neutral.velocity.y);
+    expect(upLeftPull.pitchDeg).toBeLessThan(0);
     expect(upLeftPull.pitchDeg).toBeGreaterThanOrEqual(CV_AIM_TUNING.pitchMinDeg);
 
     const upRightPull = mapGestureToAim(0.7, -0.8, -0.9);
@@ -155,6 +168,6 @@ describe('mapGestureToAim', () => {
     expect(neutral.steeringX).toBe(0);
     expect(neutral.steeringY).toBe(0);
     expect(neutral.offset.back).toBe(0);
-    expect(neutral.pitchDeg).toBe(CV_AIM_TUNING.pitchMaxDeg / 2);
+    expect(neutral.pitchDeg).toBe(CV_AIM_TUNING.neutralPitchDeg);
   });
 });

@@ -147,7 +147,8 @@ panel choose **Hand Gesture**. The connection dot should read `Connected` and
    shrinks and the power meter fills). At least 20 % power is required to
    launch.
 3. **Pull the fist down or up** to set the arc: pulling **down** gives a tall
-   ballistic shot, pulling **up** flattens it toward horizontal (0–32°).
+   ballistic shot, pulling **up** flattens it through horizontal to a slight
+   downward angle (−8° to +32°, neutral 16° at the engage point).
 4. **Pull the fist left/right** to aim. The preview is mirrored and both axes
    are inverse, so pulling **left** aims **right** and pulling **right** aims
    **left**; the engage point is neutral and full travel is about a quarter of

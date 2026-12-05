@@ -649,9 +649,13 @@ export class GameApp {
     const b = this.sync?.getByCollider(colliderB) ?? null;
     const aLabel = a?.label ?? 'unknown';
     const bLabel = b?.label ?? 'unknown';
-    this.collisionLog.push({ a: aLabel, b: bLabel, started });
-    if (this.collisionLog.length > 200) {
-      this.collisionLog.splice(0, this.collisionLog.length - 200);
+    if (import.meta.env.DEV) {
+      // Verification-only history; keeping it out of production avoids an
+      // object allocation for every contact and contact-end event.
+      this.collisionLog.push({ a: aLabel, b: bLabel, started });
+      if (this.collisionLog.length > 200) {
+        this.collisionLog.splice(0, this.collisionLog.length - 200);
+      }
     }
 
     if (!started) {

@@ -67,8 +67,8 @@ npm run dev
 Open the game, choose **Hand Gesture** in the Input panel, and close a fist
 **anywhere in the camera view** to grab the coconut. Move the fist **away from
 the camera** to build power, raise or lower it for the arc, and move it sideways
-to aim (pull left to aim right, pull right to aim left, pull down to aim up);
-open the palm to fire. Use
+to aim (pull left to aim right, pull right to aim left, pull down to aim up,
+pull up to aim down); open the palm to fire. Use
 **Calibrate 3-axis** once per person/camera to set the comfortable depth,
 vertical, and lateral ranges. Tracking loss, camera/level/mode switches, blur,
 tab hide, and Recalibrate cancel a pull without spending ammo.
@@ -93,7 +93,7 @@ Safety and privacy:
 Tests:
 
 ```bash
-npm test                    # 50 TypeScript tests
+npm test                    # 51 TypeScript tests
 npm run build               # production build
 # with the Python venv active, from tools/gesture_control:
 python -m unittest discover -s tests -t .
@@ -108,7 +108,7 @@ Documentation:
 - `COMPUTER_VISION_DEBUGGING.md` — status meanings, diagnostics, invariants
 - `CV_INTEGRATION_REPORT.md` — evidence, limitations, acceptance status
 
-The pipeline is automated-tested (50 TypeScript, 100 Python, production build).
+The pipeline is automated-tested (51 TypeScript, 105 Python, production build).
 A live human three-axis interaction and real-profile calibration are still
 outstanding in the integration report; this is status **PARTIALLY COMPLETE**
 and is not claimed as verified by automation.

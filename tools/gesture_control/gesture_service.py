@@ -192,6 +192,7 @@ class VisionWorker(threading.Thread):
         import cv2
 
         failures = 0
+        recognition_failures = 0
         last_timestamp = 0
         last_frame_at = time.monotonic()
         fps = 0.0
@@ -225,7 +226,25 @@ class VisionWorker(threading.Thread):
             timestamp = max(last_timestamp + 1, int(time.monotonic() * 1000))
             last_timestamp = timestamp
 
-            gesture, score, landmarks = _read(recognizer, rgb, timestamp, self.config)
+            try:
+                gesture, score, landmarks = _read(
+                    recognizer, rgb, timestamp, self.config
+                )
+            except Exception as exc:
+                # Skip the frame without feeding a false "no hand" observation
+                # to the state machine: a missed release/cancel here would be
+                # less safe than one dropped frame. Sustained failure still
+                # stops the service with an actionable error.
+                recognition_failures += 1
+                if recognition_failures == 1:
+                    LOGGER.warning("skipped a recognition frame: %s", exc)
+                if recognition_failures >= self.config.recognition_error_limit:
+                    raise RuntimeError(
+                        f"gesture recognition failed {recognition_failures} "
+                        f"frames in a row: {exc}"
+                    ) from exc
+                continue
+            recognition_failures = 0
             events = self._processor.update(
                 gesture,
                 score,
