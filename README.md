@@ -189,3 +189,4 @@ The pipeline is covered by automated tests (TypeScript and Python, plus the
 production build). A live human three-axis interaction and a real-profile
 calibration are still outstanding in the integration report; that work is status
 **PARTIALLY COMPLETE** and is not claimed as verified by automation.
+"" 
